@@ -20,6 +20,13 @@ import {
  * - Resolution fallback chain per suggestion value:
  *   `getColorForLinkText(text)` (exact) → `getTargetColorMap()` (exact) →
  *   cache-key inversion of `getTextColorMap()` (heuristic, last resort).
+ *   Inversion runs only for peers without a usable target map: when
+ *   `getTargetColorMap` exists it is keyed by the same cleaned link texts
+ *   the inversion would recover from the cache-key tails, so the inversion
+ *   walk (O(peer map size) per pass) could only surface colors for texts LC
+ *   never colored — it is skipped. It still runs for peers lacking the
+ *   method and, preserving broken-peer degradation, when the target map
+ *   threw this pass.
  * - All peer access is wrapped; any failure degrades to default rendering
  *   with at most one debug note per pass.
  * - No `vault.getMarkdownFiles()`, no vault scans, no detection result cached
@@ -237,7 +244,9 @@ export function colorProbeTexts(
  *
  * Theme is part of the key (a vault viewed in both themes holds two entries
  * per text), so entries whose key head mentions the current theme win over
- * first-seen entries. Only invoked when the exact APIs are unavailable.
+ * first-seen entries. Only invoked for peers without a `getTargetColorMap`
+ * (or when it threw this pass): LC builds exposing that API already answer
+ * with the same keys this inversion would produce.
  */
 function invertColorCacheByLinkText(
   textColorRaw: unknown,
@@ -369,7 +378,18 @@ function createPeerColorResolver(
     // 3. Cache-key inversion (heuristic, verified for Link Colorer 2.0.8).
     //    Inverted map keys are cleaned (lowercased) link texts, so try the
     //    lowercase probe first and the raw text as a defensive fallback.
-    if (!inversionBroken) {
+    //
+    //    Skipped when the peer exposes `getTargetColorMap` and it did not
+    //    throw this pass: its keys equal the cleaned link texts this walk
+    //    would recover, so the O(peer-map-size) walk could only add colors
+    //    for texts LC never colored. Runs for peers without the method and,
+    //    preserving the broken-peer contract, when the target map threw —
+    //    `targetBroken` is latched for the pass, so no later successful
+    //    target-map call can cover stage 3's misses within this pass.
+    if (
+      !inversionBroken &&
+      (api.getTargetColorMap === undefined || targetBroken)
+    ) {
       try {
         inverted ??= invertColorCacheByLinkText(api.getTextColorMap(), isDark);
         for (const text of probes) {

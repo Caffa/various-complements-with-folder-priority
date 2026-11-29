@@ -158,10 +158,14 @@ describe("buildInternalLinkSuggestionColors", () => {
     });
 
     it("skips the target-path key for phantom words (createdPath is the mentioning file)", () => {
+      let inversionCalls = 0;
       const app = appWith(
         peerWith({
           getTargetColorMap: () => ({ "other-file.md": "#wrong-file" }),
-          getLinkColorMap: () => new Map([[LC_CACHE_KEY, "#inverted"]]),
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
         }),
       );
       const result = buildInternalLinkSuggestionColors(
@@ -170,8 +174,11 @@ describe("buildInternalLinkSuggestionColors", () => {
         { enabled: true, isDarkTheme: () => true },
       );
       // "other-file.md" is the mentioning file, not a target: value lookup
-      // misses, so resolution falls through to cache-key inversion.
-      expect(result.map.get("Chapter - T1")).toBe("#inverted");
+      // misses. The target map API exists and did not throw, so the O(peer
+      // map size) cache-key inversion stage is skipped (follow-up C1) — no
+      // last-resort color for a text the target map never answers.
+      expect(result.map.get("Chapter - T1")).toBeUndefined();
+      expect(inversionCalls).toBe(0);
     });
 
     it("falls back to cache-key inversion when both exact APIs are absent", () => {
