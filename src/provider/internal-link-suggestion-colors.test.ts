@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import {
   buildInternalLinkSuggestionColors,
+  colorProbeTexts,
   linkTextFromColorCacheKey,
   suggestionRowColorStyleAttr,
   type InternalLinkSuggestionColorInput,
@@ -127,10 +128,11 @@ describe("buildInternalLinkSuggestionColors", () => {
     });
 
     it("falls back to the target map when getColorForLinkText is absent", () => {
+      // Link Colorer's shipped buildTargetColorMap keys by cleaned link text
+      // (its cache-key tail), not by target path — wiki keys carry no .md.
       const app = appWith(
         peerWith({
-          getTargetColorMap: () =>
-            new Map([["novel/chapter-t1.md", "#target"]]),
+          getTargetColorMap: () => new Map([["novel/chapter-t1", "#target"]]),
           getLinkColorMap: () => new Map([[LC_CACHE_KEY, "#inverted"]]),
         }),
       );
@@ -301,6 +303,102 @@ describe("buildInternalLinkSuggestionColors", () => {
     });
   });
 
+  describe("probe text derivation per word shape", () => {
+    it("probes the path-derived editor key first for alias words", () => {
+      const probes = colorProbeTexts(
+        word({ value: "al", createdPath: "Notes/Stories/Note.md" }),
+        false,
+      );
+      expect(probes[0]).toBe("notes/stories/note");
+      expect(probes).toEqual(["notes/stories/note", "al"]);
+    });
+
+    it("probes the folder-qualified path key over the basename display value", () => {
+      const probes = colorProbeTexts(
+        word({ value: "note", createdPath: "stories/note.md" }),
+        false,
+      );
+      expect(probes[0]).toBe("stories/note");
+    });
+
+    it("probes the markdown-format path key with the .md extension", () => {
+      const probes = colorProbeTexts(
+        word({ value: "Al", createdPath: "Stories/Note.md" }),
+        true,
+      );
+      expect(probes[0]).toBe("stories/note.md");
+    });
+
+    it("strips .md from the wiki key but keeps it for absent extensions", () => {
+      const withMd = colorProbeTexts(
+        word({ value: "Al", createdPath: "Stories/Note.md" }),
+        false,
+      );
+      const withoutMd = colorProbeTexts(
+        word({ value: "Al", createdPath: "Stories/Note" }),
+        false,
+      );
+      expect(withMd[0]).toBe("stories/note");
+      expect(withoutMd[0]).toBe("stories/note");
+    });
+
+    it("keeps the display-text chain for phantom words", () => {
+      const probes = colorProbeTexts(
+        word({
+          value: "My Note",
+          createdPath: "mentioning-file.md",
+          phantom: true,
+        }),
+        false,
+      );
+      expect(probes).toEqual(["My Note", "my note"]);
+    });
+
+    it("dedupes a resolved word whose value already equals its editor key", () => {
+      const probes = colorProbeTexts(
+        word({ value: "my note", createdPath: "My Note.md" }),
+        false,
+      );
+      expect(probes).toEqual(["my note"]);
+    });
+
+    it("prefers the path-derived probe over the display value (alias bug)", () => {
+      const app = appWith(
+        peerWith({
+          getColorForLinkText: (text: string) =>
+            text === "notes/stories/note" ? "#path" : "#value-fallback",
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [word({ value: "al", createdPath: "Notes/Stories/Note.md" })],
+        { enabled: true, isDarkTheme: () => true },
+      );
+      expect(result.map.get("al")).toBe("#path");
+    });
+
+    it("prefers the markdown .md path probe when VC inserts markdown links", () => {
+      const app = appWith(
+        peerWith({
+          // Like the real peer, this one answers every non-empty text, so the
+          // probe order — not lookup misses — decides which color wins.
+          getColorForLinkText: (text: string) =>
+            text === "stories/note.md" ? "#md" : "#wiki-prediction",
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [word({ value: "Al", createdPath: "Stories/Note.md" })],
+        {
+          enabled: true,
+          isDarkTheme: () => true,
+          useMarkdownLinkFormat: true,
+        },
+      );
+      expect(result.map.get("Al")).toBe("#md");
+    });
+  });
+
   describe("suggestionRowColorStyleAttr", () => {
     it("accepts plain css colors", () => {
       expect(suggestionRowColorStyleAttr("#a1b2c3")).toEqual({
@@ -323,6 +421,38 @@ describe("buildInternalLinkSuggestionColors", () => {
   describe("linkTextFromColorCacheKey", () => {
     it("extracts the text tail from the verified Link Colorer 2.0.8 key format", () => {
       expect(linkTextFromColorCacheKey(LC_FORMAT_KEY)).toBe("chapter|t1");
+    });
+
+    it("extracts the tail from strict-full keys (LC's default hash mode)", () => {
+      expect(
+        linkTextFromColorCacheKey(
+          "vibrant-dark-r0-5381-70-90-60-75-strict-full-chapter - t1",
+        ),
+      ).toBe("chapter - t1");
+    });
+
+    it("extracts the tail from phonetic-ipa keys", () => {
+      expect(
+        linkTextFromColorCacheKey(
+          "vibrant-light-r0-5381-70-90-60-75-phonetic-ipa-alias text",
+        ),
+      ).toBe("alias text");
+    });
+
+    it("extracts the tail from strict-acronym keys", () => {
+      expect(
+        linkTextFromColorCacheKey(
+          "vibrant-dark-r0-5381-70-90-60-75-strict-acronym-My Note",
+        ),
+      ).toBe("My Note");
+    });
+
+    it("pins the earliest mode token when the link text itself repeats one", () => {
+      expect(
+        linkTextFromColorCacheKey(
+          "vibrant-dark-r0-5381-70-90-60-75-random-my strict-full note",
+        ),
+      ).toBe("my strict-full note");
     });
 
     it("returns undefined for unrecognized keys", () => {
