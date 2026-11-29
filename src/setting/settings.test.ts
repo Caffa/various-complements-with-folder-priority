@@ -19,4 +19,8 @@ describe("DEFAULT_SETTINGS", () => {
   it("defaults colorizeInternalLinkSuggestions to false", () => {
     expect(DEFAULT_SETTINGS.colorizeInternalLinkSuggestions).toBe(false);
   });
+
+  it("defaults colorizeInternalLinkSuggestionsSource to 'any'", () => {
+    expect(DEFAULT_SETTINGS.colorizeInternalLinkSuggestionsSource).toBe("any");
+  });
 });

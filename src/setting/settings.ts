@@ -7,6 +7,7 @@ import {
 import type { Hotkey } from "../keys";
 import { hotkey2String, string2Hotkey } from "../keys";
 import type VariousComponents from "../main";
+import { ColorizeSource } from "../option/ColorizeSource";
 import { ColumnDelimiter } from "../option/ColumnDelimiter";
 import { DescriptionOnSuggestion } from "../option/DescriptionOnSuggestion";
 import { MatchStrategy } from "../provider/MatchStrategy";
@@ -113,6 +114,7 @@ export interface Settings {
   excludeUnresolvedInternalLinks: boolean;
   excludeInternalLinksInCode: boolean;
   colorizeInternalLinkSuggestions: boolean;
+  colorizeInternalLinkSuggestionsSource: string;
 
   updateInternalLinksOnSave: boolean;
   insertAliasTransformedFromDisplayedInternalLink: {
@@ -251,6 +253,7 @@ export const DEFAULT_SETTINGS: Settings = {
   excludeUnresolvedInternalLinks: false,
   excludeInternalLinksInCode: false,
   colorizeInternalLinkSuggestions: false,
+  colorizeInternalLinkSuggestionsSource: "any",
   updateInternalLinksOnSave: true,
   insertAliasTransformedFromDisplayedInternalLink: {
     enabled: false,
@@ -1609,11 +1612,38 @@ export class VariousComplementsSettingTab extends PluginSettingTab {
             this.plugin.settings.colorizeInternalLinkSuggestions,
           ).onChange(async (value) => {
             this.plugin.settings.colorizeInternalLinkSuggestions = value;
+            refresh();
             await this.plugin.saveSettings();
           });
         });
       },
       { visible: isEnabled },
+    );
+
+    addFilterableSetting(
+      "Color source",
+      "Which internal-link suggestions get colored: 'any' colors every suggestion through the Link Colorer's full resolution chain; 'cachedOnly' colors only links the plugin has already pinned (the current page plus pages opened this session) and leaves the rest at the default color. 'cachedOnly' is the cheap variant — use it to A/B test popup render cost with colors on.",
+      (setting) => {
+        setting.addDropdown((tc) =>
+          tc
+            .addOptions(mirrorMap(ColorizeSource.values(), (x) => x.name))
+            // Migration-free read: unknown stored values display as 'any'.
+            .setValue(
+              ColorizeSource.fromName(
+                this.plugin.settings.colorizeInternalLinkSuggestionsSource,
+              ).name,
+            )
+            .onChange(async (value) => {
+              this.plugin.settings.colorizeInternalLinkSuggestionsSource =
+                value;
+              await this.plugin.saveSettings();
+            }),
+        );
+      },
+      {
+        visible: () =>
+          isEnabled() && this.plugin.settings.colorizeInternalLinkSuggestions,
+      },
     );
 
     addFilterableSetting(
