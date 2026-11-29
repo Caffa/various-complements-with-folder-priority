@@ -342,6 +342,64 @@ Reading the post-C1 healthy rows honestly:
   is structural — the O(peer-map) walk cannot run when the method works,
   whatever LC's real getter cost turns out to be.
 
+## 7. Source mode `cachedOnly` — pin-only coloring as the A/B toggle (implemented)
+
+Implemented 2026-11-29, after §6. The user asked for a second color source:
+color **only** links Link Colorer has already pinned (its color cache — the
+current page plus pages opened this session) and leave every other suggestion
+at the default styling. New setting
+`colorizeInternalLinkSuggestionsSource` (`any` | `cachedOnly`, default `any`,
+visible only while "Colorize internal link suggestions" is on) drives the
+mode. **This mode is the user-facing A/B toggle for popup render cost**: with
+`cachedOnly`, stage 1 (`getColorForLinkText`) and stage 3 (cache-key
+inversion) are never entered — a word resolves iff one of its editor keys
+(`colorProbeTexts` order) is a key in `getTargetColorMap()`. The pinned map is
+probed in place O(words) with the same defensive reader stage 2 uses; it is
+never copied or walked, so peer-cache size cannot matter (the §3a/§6 O(peer
+map) hazard is structurally unreachable in this mode). Unknown stored values
+fall back to `any` at the read/use sites (`ColorizeSource.fromName` in the
+settings UI, and a `=== "cachedOnly"` check in the helper).
+
+Bench run (same harness as §6): 2026-11-29T07:35:44.722Z, Node v25.6.1
+(darwin/arm64), 20 warmup + 30 measured iterations. The stage-2 control mock
+(`missStage: "target"`) keeps every word in the pinned map, so the rows
+compare 1:1 with the "misses answered at target map" controls, minus the
+exact-API cost. Bench-build-time call-counter guards (like the C1 guard)
+assert `exact = 0`, `textMap = 0`, `target = 1` per pass, and that the pass
+resolved at least one word.
+
+| Scenario                                         | p50 ms | p95 ms | µs/word (p50) | frame-budget |
+| ------------------------------------------------ | -----: | -----: | ------------: | ------------ |
+| N=50 source=cachedOnly (pinned target map)       |  0.018 |  0.021 |         0.362 | green        |
+| N=200 source=cachedOnly (pinned target map)      |  0.076 |  0.089 |         0.380 | green        |
+| N=500 source=cachedOnly (pinned target map)      |  0.212 |  0.233 |         0.425 | green        |
+| N=1000 source=cachedOnly (pinned target map)     |  0.398 |  0.435 |         0.398 | green        |
+| N=2000 source=cachedOnly (pinned target map)     |  0.791 |  0.988 |         0.396 | green        |
+| N=50 source=cachedOnly, 10k-entry peer cache map |  0.018 |  0.022 |         0.352 | green        |
+
+Reading these against the §6 controls, honestly:
+
+- At the plan's 50-link gate sample, `cachedOnly` is the **cheapest colored
+  mode measured**: 0.018 ms vs 0.019–0.021 ms for the stage-2/`any` rows —
+  and flat 0.018 ms even with a 10k-entry pinned cache (vs 0.019 ms for the
+  `any` + 10k row; the map-size independence the mode promises).
+- At N=2000 `cachedOnly` reads ~1.15–1.25× the stage-2 control (0.791 vs
+  0.621–0.632 ms). Structural reason, not noise: every word pays the in-place
+  `readColorAt` probe (~2 defensive lookups per probe text), while in the
+  control the 80% exact-hits short-circuit at stage 1 without touching the
+  map. Both are O(words) at ~0.3–0.4 µs/word — well inside the mock-overhead
+  noise band (wrapped exact API ≈ 31–34 ns/call across runs).
+- So the honest summary for the A/B decision: `cachedOnly` buys _coverage
+  reduction_ (pinned texts only), with measured cost at or below the `any`
+  regime at popup-realistic sizes (≤200 words/pass) and within ~25% of it at
+  extreme sizes. If real LC's `getColorForLinkText` is slower than the O(1)
+  mock (it predicts per call, §1 caveats), `cachedOnly`'s advantage on the
+  real plugin grows, since the exact API is never called.
+- `any`-mode rows re-measured this run sit within noise of §6 (e.g. N=2000
+  healthy 0.682 vs 0.657 ms; N=50 + 10k map 0.019 vs 0.019 ms) — the source
+  option is inert for the default mode, byte-identical behavior pinned by
+  tests (`unknown stored source values exactly like the default 'any'`).
+
 ## Verification
 
 - `pnpm typecheck` clean (bench files are outside its `include`, they are
@@ -359,3 +417,19 @@ Reading the post-C1 healthy rows honestly:
   `bench/scenarios/colorize.ts`, `bench/colorize-main.ts`, and this doc.
 - Bench re-run post-C1: `node bench/colorize-run.mjs` (§6 numbers;
   `bench/results/latest-colorize.*` refreshed, gitignored).
+- `cachedOnly` follow-up (§7), same day: `pnpm typecheck` clean; `pnpm test`
+  722/722 across 24 suites — the 711 pre-existing plus 8 new pins in
+  `src/provider/internal-link-suggestion-colors.test.ts` (cachedOnly answers
+  only through the target map with 0 exact/0 cache-map calls even when the
+  exact API would answer; word shapes resolve via editor keys incl. markdown
+  format; unpinned → no map entry → style attr undefined; empty/missing/
+  latched-throw target maps degrade to an empty map with at most one note;
+  unknown stored source values byte-identical to `any`), 2 pins in
+  `src/option/ColorizeSource.test.ts` (dropdown values, `fromName` fallback),
+  and 1 default pin in `src/setting/settings.test.ts`. `npx prettier --check`
+  clean on all touched files. Bench re-run: `node bench/colorize-run.mjs`
+  (§7 numbers; `bench/results/latest-colorize.*` refreshed, gitignored). The
+  helper moved its lookup primitives to
+  `src/provider/internal-link-suggestion-colors-probe.ts` to stay under the
+  500-line cap; public exports are re-exported, so nothing else imports
+  changed.

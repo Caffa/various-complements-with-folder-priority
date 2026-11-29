@@ -255,6 +255,7 @@ export function colorizeScenarios(): ColorizeScenario[] {
   const out: ColorizeScenario[] = [];
   const on = { enabled: true } as const;
   const off = { enabled: false } as const;
+  const cachedOnly = { enabled: true, source: "cachedOnly" } as const;
 
   for (const n of SIZES) {
     const words = makeWords(n);
@@ -376,6 +377,44 @@ export function colorizeScenarios(): ColorizeScenario[] {
       name: `colorize N=${n} peer healthy + target map present, 20% misses (no inversion)`,
       words: n,
       run: () => timed(() => buildInternalLinkSuggestionColors(app, words, on)),
+    });
+  }
+
+  // Source-mode `cachedOnly` — the user-facing A/B toggle for popup render
+  // cost: a word is colored iff one of its editor keys is in the peer's pinned
+  // target map; the exact API and the cache-key map are never touched (call
+  // counters assert that once per size, like the C1 guard above).
+  for (const n of SIZES) {
+    const words = makeWords(n);
+    // Stage-2 control mock: every word stays in the target map, so the rows
+    // compare 1:1 with "misses answered at target map", minus the exact API.
+    const peer = makeHealthyPeer(words, 1, 7, "target");
+    const app = appWithPeer(peer);
+    const { map } = buildInternalLinkSuggestionColors(app, words, cachedOnly);
+    const { exact, textMap, target } = peer.calls;
+    if (exact !== 0 || textMap !== 0 || target !== 1 || map.size === 0) {
+      throw new Error(
+        `cachedOnly consulted beyond the pinned target map (exact: ${exact}, textMap: ${textMap}, target: ${target}, resolved: ${map.size})`,
+      );
+    }
+    out.push({
+      name: `colorize N=${n} source=cachedOnly (pinned target map, exact api unused)`,
+      words: n,
+      run: () =>
+        timed(() => buildInternalLinkSuggestionColors(app, words, cachedOnly)),
+    });
+  }
+
+  // cachedOnly against a vault-sized peer cache: the pinned map is probed in
+  // place O(words), never copied or walked, so cost stays pass-size.
+  {
+    const words = makeWords(50);
+    const app = appWithPeer(makeHealthyPeer(words, 200, 11));
+    out.push({
+      name: "colorize N=50 source=cachedOnly, 10k-entry peer cache map",
+      words: 50,
+      run: () =>
+        timed(() => buildInternalLinkSuggestionColors(app, words, cachedOnly)),
     });
   }
 
