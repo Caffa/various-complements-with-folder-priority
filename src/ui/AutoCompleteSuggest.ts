@@ -25,6 +25,10 @@ import { CustomDictionaryWordProvider } from "../provider/CustomDictionaryWordPr
 import { FrontMatterWordProvider } from "../provider/FrontMatterWordProvider";
 import { InternalLinkIndexGate } from "../provider/internal-link-index-gate";
 import {
+  buildInternalLinkSuggestionColors,
+  suggestionRowColorStyleAttr,
+} from "../provider/internal-link-suggestion-colors";
+import {
   collectFileWordsParts,
   type CollectFileWordsPartsOption,
   computeFileWordsSignature,
@@ -173,6 +177,14 @@ export class AutoCompleteSuggest
    * excluded by excludeInternalLinksInCode.
    */
   private recentSuggestionMemory?: SuggestionMemory;
+
+  /**
+   * Internal-link suggestion value -> CSS color from the peer Link Colorer
+   * plugin, rebuilt by `prepareInternalLinkSuggestionColors` on every
+   * suggestion pass and never retained across passes. Empty unless the
+   * `colorizeInternalLinkSuggestions` setting is on and the peer responds.
+   */
+  private internalLinkSuggestionColors: ReadonlyMap<string, string> = new Map();
 
   /** Incremented by updateSettings() to invalidate in-flight debounced runs. */
   private settingsEpoch = 0;
@@ -846,8 +858,15 @@ export class AutoCompleteSuggest
               offset: q.offset,
             }));
 
+        // Serves one suggestion pass: colorize-then-callback, so the pass-scoped
+        // color map is ready before any row renders.
+        const serve = (words: Word[]): void => {
+          this.prepareInternalLinkSuggestionColors(words);
+          cb(words);
+        };
+
         if (parsedQuery.completionMode === "new") {
-          cb(createNewLinkSuggestions());
+          serve(createNewLinkSuggestions());
           return;
         }
 
@@ -887,7 +906,7 @@ export class AutoCompleteSuggest
           epochAtStart === this.settingsEpoch &&
           isPureShortening(this.recentSuggestionMemory.word, qFiltered[0].word)
         ) {
-          cb(this.recentSuggestionMemory.words);
+          serve(this.recentSuggestionMemory.words);
           return;
         }
 
@@ -950,7 +969,7 @@ export class AutoCompleteSuggest
         ) {
           words = words.filter((x) => x.type === "internalLink");
           if (words.length === 0) {
-            cb(createNewLinkSuggestions());
+            serve(createNewLinkSuggestions());
             return;
           }
         }
@@ -977,7 +996,7 @@ export class AutoCompleteSuggest
           this.settings.maxNumberOfSuggestions,
         );
 
-        cb(finalWords);
+        serve(finalWords);
 
         if (
           !parsedQuery.currentFrontMatter &&
@@ -1606,6 +1625,46 @@ export class AutoCompleteSuggest
     });
   }
 
+  /**
+   * Rebuilds the pass-scoped value -> color map for internal-link words.
+   *
+   * Performance contract (AGENTS.md): when `colorizeInternalLinkSuggestions`
+   * is off this is a no-op besides clearing a possibly stale map — no peer
+   * detection, no allocation. When on, work is O(served suggestions) plus one
+   * peer read per pass; no `vault.getMarkdownFiles()`, nothing retained.
+   */
+  private prepareInternalLinkSuggestionColors(words: readonly Word[]): void {
+    if (!this.settings.colorizeInternalLinkSuggestions) {
+      if (this.internalLinkSuggestionColors.size > 0) {
+        this.internalLinkSuggestionColors = new Map();
+      }
+      return;
+    }
+
+    const targets = words.filter(
+      (word): word is InternalLinkWord => word.type === "internalLink",
+    );
+    if (targets.length === 0) {
+      this.internalLinkSuggestionColors = new Map();
+      return;
+    }
+
+    const { map, note } = buildInternalLinkSuggestionColors(
+      this.app,
+      targets.map((word) => ({
+        value: word.value,
+        createdPath: word.createdPath,
+        phantom: word.phantom ?? false,
+      })),
+      { enabled: true },
+    );
+    this.internalLinkSuggestionColors = map;
+
+    if (note) {
+      this.showDebugLog(() => note);
+    }
+  }
+
   renderSuggestion(word: Word, el: HTMLElement): void {
     const base = createDiv();
 
@@ -1618,12 +1677,24 @@ export class AutoCompleteSuggest
       text += this.settings.displayedTextSuffix;
     }
 
+    // Link Colorer paints links with inline styles in the editor, so the
+    // suggestion row needs an inline `color` too. `attr` stays undefined for
+    // non-internal-link words and uncolored words, rendering exactly as before.
+    const colorAttr =
+      this.settings.colorizeInternalLinkSuggestions &&
+      word.type === "internalLink"
+        ? suggestionRowColorStyleAttr(
+            this.internalLinkSuggestionColors.get(word.value),
+          )
+        : undefined;
+
     base.createDiv({
       text,
       cls:
         word.type === "internalLink" && word.aliasMeta
           ? "various-complements__suggestion-item__content__alias"
           : undefined,
+      attr: colorAttr,
     });
 
     const description = this.descriptionOnSuggestion.toDisplay(word);
