@@ -11,6 +11,7 @@
     "test": "jest --coverage",
     "test:watch": "jest --watch",
     "benchmark": "node bench/run.mjs",
+    "benchmark:colorize": "node bench/colorize-run.mjs",
     "benchmark:bundle": "node bench/run.mjs --bundle-only",
     "benchmark:quick": "node bench/run.mjs --quick",
     "benchmark:release": "node bench/run.mjs && node scripts/benchmark-release.mjs",
