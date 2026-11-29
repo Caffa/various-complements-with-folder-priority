@@ -112,6 +112,7 @@ export interface Settings {
   excludeExistingInActiveFileInternalLinks: boolean;
   excludeUnresolvedInternalLinks: boolean;
   excludeInternalLinksInCode: boolean;
+  colorizeInternalLinkSuggestions: boolean;
 
   updateInternalLinksOnSave: boolean;
   insertAliasTransformedFromDisplayedInternalLink: {
@@ -249,6 +250,7 @@ export const DEFAULT_SETTINGS: Settings = {
   excludeExistingInActiveFileInternalLinks: false,
   excludeUnresolvedInternalLinks: false,
   excludeInternalLinksInCode: false,
+  colorizeInternalLinkSuggestions: false,
   updateInternalLinksOnSave: true,
   insertAliasTransformedFromDisplayedInternalLink: {
     enabled: false,
@@ -1593,6 +1595,22 @@ export class VariousComplementsSettingTab extends PluginSettingTab {
               await this.plugin.saveSettings();
             },
           );
+        });
+      },
+      { visible: isEnabled },
+    );
+
+    addFilterableSetting(
+      "Colorize internal link suggestions",
+      "Color internal-link suggestions to match the colors that the Link Colorer plugin paints for the same links in the editor. When Link Colorer is absent or disabled, suggestions keep the default color. Off by default.",
+      (setting) => {
+        setting.addToggle((tc) => {
+          tc.setValue(
+            this.plugin.settings.colorizeInternalLinkSuggestions,
+          ).onChange(async (value) => {
+            this.plugin.settings.colorizeInternalLinkSuggestions = value;
+            await this.plugin.saveSettings();
+          });
         });
       },
       { visible: isEnabled },
