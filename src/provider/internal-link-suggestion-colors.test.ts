@@ -232,6 +232,97 @@ describe("buildInternalLinkSuggestionColors", () => {
     });
   });
 
+  describe("cache-key inversion gating (stage 3, follow-up C1)", () => {
+    it("answers stage-1+2 misses through target-map keys without consulting the cache-key map", () => {
+      let inversionCalls = 0;
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () => new Map([["chapter - t1", "#target"]]),
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+      });
+      // The exact API is absent (stage 1 skipped) and the path-derived key
+      // misses the target map (stage 2 probes on): the cleaned-text key
+      // answers, and the O(peer map size) inversion walk never runs.
+      expect(result.map.get("Chapter - T1")).toBe("#target");
+      expect(inversionCalls).toBe(0);
+    });
+
+    it("skips cache-key inversion entirely when the target map answers nothing", () => {
+      let inversionCalls = 0;
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () => new Map([["chapter - t1", "#target"]]),
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        // Probes ("nowhere" / "Nowhere") hit neither target-map key.
+        [word({ value: "Nowhere", createdPath: "Nowhere.md" })],
+        { enabled: true, isDarkTheme: () => true },
+      );
+      // Its keys equal the inverted cache-key tails, so allowing the walk
+      // could only color texts LC never colored: skipped, default rendering.
+      expect(result.map.get("Nowhere")).toBeUndefined();
+      expect(inversionCalls).toBe(0);
+    });
+
+    it("still runs cache-key inversion when the peer lacks getTargetColorMap", () => {
+      let inversionCalls = 0;
+      const app = appWith(
+        peerWith({
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+      });
+      // Graceful degradation is unchanged for older LC builds without the
+      // optional target map: the last-resort heuristic still applies.
+      expect(result.map.get("Chapter - T1")).toBe("#inverted");
+      expect(inversionCalls).toBe(1);
+    });
+
+    it("still runs cache-key inversion when getTargetColorMap throws", () => {
+      let inversionCalls = 0;
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () => {
+            throw new Error("peer unloaded");
+          },
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+      });
+      // Broken-peer behavior is preserved: the throw latches the member for
+      // the pass and resolution degrades to the inversion heuristic.
+      expect(result.map.get("Chapter - T1")).toBe("#inverted");
+      expect(inversionCalls).toBe(1);
+      expect(result.note).toContain("getTargetColorMap failed");
+    });
+  });
+
   describe("graceful degradation", () => {
     it("stays silent (no note) when the peer is absent or disabled", () => {
       const result = buildInternalLinkSuggestionColors({}, [word()], {
