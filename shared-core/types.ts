@@ -289,7 +289,12 @@ export interface LinkColorApiExtensions {
   getVersion?(): LinkCoreVersion;
   /** The missing primitive: color for a link, keyed by the text it renders. */
   getColorForLinkText?(text: string): string | undefined;
-  /** Target path (or lowercased unresolved name) → color. */
+  /**
+   * Cleaned lowercased link text → color. Verified against LC's shipped
+   * `buildTargetColorMap`: keys are the same cleaned text that forms the tail
+   * of its cache keys (prefix-stripped, trimmed, lowercased) — never a vault
+   * path, never a leading-slash path, never alias display text.
+   */
   getTargetColorMap?(): ReadonlyMap<string, string>;
 }
 
