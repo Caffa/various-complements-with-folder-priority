@@ -11,6 +11,12 @@ import {
  * - Everything here is per-pass: detect the peer, build one value -> color
  *   map for this pass's words, and hold nothing. A stale color is worse than
  *   no color.
+ * - Probe texts are derived per word shape by `colorProbeTexts`: resolved
+ *   words are keyed by the path-derived editor key first (Link Colorer colors
+ *   the rendered link by its target text, not by the alias a suggestion row
+ *   displays), then the display-text chain as fallback; phantom (unresolved)
+ *   words stay display-text keyed. All three stages below probe the same
+ *   ordered list.
  * - Resolution fallback chain per suggestion value:
  *   `getColorForLinkText(text)` (exact) → `getTargetColorMap()` (exact) →
  *   cache-key inversion of `getTextColorMap()` (heuristic, last resort).
@@ -40,14 +46,24 @@ export interface InternalLinkSuggestionColors {
 }
 
 /**
- * Link Colorer encodes the link text as the tail of its internal cache key:
- * `${palette}-${theme}-r${cssChange}-${seed}-${ranges}-${mode}-${text}`, e.g.
- * `vibrant-dark-r0-5381-70-90-60-75-random-chapter|t1` (verified 2.0.8; same
- * separator as shared-core/example-consumer.ts `COLOR_CACHE_KEY_SEPARATOR`).
- * A future version may change it — inversion then returns nothing and words
- * simply render with the default color.
+ * Link Colorer encodes the cleaned link text as the tail of its internal
+ * cache key: `${palette}-${theme}-r${rev}-${seed}-${ranges}-${modeKey}-${text}`
+ * (verified 2.0.8, `buildCacheKey` in LC's color-utils.ts). `modeKey` is one
+ * of the `HashMode` settings values — `strict-full` (LC's default),
+ * `strict-acronym`, `phonetic-ipa`, `random` — so inversion must know all
+ * four spellings, not just `-random-`. The key head (palette name, theme,
+ * revision, seed, numeric ranges) never contains a mode token and the text
+ * always follows it, so the *earliest* token occurrence is the separator
+ * even when the text itself repeats one. A future version may change the
+ * format — inversion then returns nothing and words simply render with the
+ * default color.
  */
-const COLOR_CACHE_KEY_SEPARATOR = "-random-";
+const COLOR_CACHE_KEY_MODE_TOKENS = [
+  "strict-full",
+  "strict-acronym",
+  "phonetic-ipa",
+  "random",
+] as const;
 
 const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
 
@@ -135,12 +151,85 @@ function readColorAt(
 
 /** Best-effort: recover the link text from a Link Colorer cache key. */
 export function linkTextFromColorCacheKey(key: string): string | undefined {
-  const index = key.lastIndexOf(COLOR_CACHE_KEY_SEPARATOR);
-  if (index < 0) {
+  const separator = findCacheKeySeparator(key);
+  if (separator === undefined) {
     return undefined;
   }
-  const text = key.slice(index + COLOR_CACHE_KEY_SEPARATOR.length);
+  const text = key.slice(separator.index + separator.tokenLength);
   return text.length === 0 ? undefined : text;
+}
+
+/**
+ * Locates the `-${modeKey}-` separator between the key head and the cleaned
+ * link text. The earliest of the four known mode tokens wins, never a later
+ * occurrence inside the text itself (see COLOR_CACHE_KEY_MODE_TOKENS).
+ */
+function findCacheKeySeparator(
+  key: string,
+): { index: number; tokenLength: number } | undefined {
+  let separator: { index: number; tokenLength: number } | undefined;
+  for (const token of COLOR_CACHE_KEY_MODE_TOKENS) {
+    const index = key.indexOf(`-${token}-`);
+    if (index >= 0 && (separator === undefined || index < separator.index)) {
+      separator = { index, tokenLength: token.length + 2 };
+    }
+  }
+  return separator;
+}
+
+/**
+ * The editor-side key Link Colorer colors a resolved link by, derived from the
+ * word's target path. Editor key facts (verified against LC 2.0.8 source):
+ * `getColor` cleans text with optional prefix-strip + `trim().toLowerCase()`
+ * and never touches file extensions — the link target is used exactly as
+ * written in the document. Wiki links (`[[Folder/Note|alias]]`, and the wiki
+ * text VC inserts) never carry the extension, while markdown-format links
+ * (`[alias](Folder/Note.md)`) keep `.md`. VC decides that format per pass via
+ * its `useWikiLinks` setting, so `useMarkdownLinkFormat` mirrors it.
+ */
+export function editorLinkKeyFromPath(
+  createdPath: string,
+  useMarkdownLinkFormat: boolean,
+): string | undefined {
+  const cleaned = createdPath.trim().toLowerCase();
+  if (cleaned.length === 0) {
+    return undefined;
+  }
+  if (useMarkdownLinkFormat || !cleaned.endsWith(".md")) {
+    return cleaned;
+  }
+  return cleaned.slice(0, -".md".length);
+}
+
+/**
+ * Ordered texts to probe the peer with, per word shape.
+ *
+ * The first entry must be the exact text Link Colorer colors the rendered
+ * link by: its `getColorForLinkText` answers a (predicted) color for *any*
+ * non-empty text, so a shape-mismatched first probe would win and the later
+ * probes would never fire — the alias and folder-qualified display-text bug.
+ *
+ * - Phantom (unresolved) words: colored by display text in the editor; the
+ *   unchanged value chain.
+ * - Resolved words: path-derived editor key first, then the old display-text
+ *   chain (`value` → lowercase `value`) as fallback, duplicates removed.
+ */
+export function colorProbeTexts(
+  word: InternalLinkSuggestionColorInput,
+  useMarkdownLinkFormat: boolean,
+): readonly string[] {
+  const probes: string[] = [];
+  const push = (text: string): void => {
+    if (text.length > 0 && !probes.includes(text)) {
+      probes.push(text);
+    }
+  };
+  if (!word.phantom) {
+    push(editorLinkKeyFromPath(word.createdPath, useMarkdownLinkFormat) ?? "");
+  }
+  push(word.value);
+  push(word.value.toLowerCase());
+  return probes;
 }
 
 /**
@@ -173,10 +262,10 @@ function invertColorCacheByLinkText(
     if (!byText.has(text)) {
       byText.set(text, color);
     }
-    const separatorIndex = key.indexOf(COLOR_CACHE_KEY_SEPARATOR);
+    const separator = findCacheKeySeparator(key);
     if (
-      separatorIndex >= 0 &&
-      key.slice(0, separatorIndex).includes(themeTag) &&
+      separator !== undefined &&
+      key.slice(0, separator.index).includes(themeTag) &&
       !themed.has(text)
     ) {
       themed.set(text, color);
@@ -208,7 +297,11 @@ function defaultIsDarkTheme(): boolean {
  * one degradation note. A member that threw once is not called again in this
  * pass (the peer likely unloaded mid-pass).
  */
-function createPeerColorResolver(api: LinkColorApiLike, isDark: boolean) {
+function createPeerColorResolver(
+  api: LinkColorApiLike,
+  isDark: boolean,
+  useMarkdownLinkFormat: boolean,
+) {
   let note: string | null = null;
 
   const setNote = (value: string) => {
@@ -228,14 +321,21 @@ function createPeerColorResolver(api: LinkColorApiLike, isDark: boolean) {
   const resolve = (
     word: InternalLinkSuggestionColorInput,
   ): string | undefined => {
-    // 1. Exact primitive: color for the rendered text.
+    // The first probe is the exact text LC colors the rendered link by (the
+    // path-derived editor key for resolved words); with a healthy peer it
+    // also answers display texts, so probe order carries the correctness.
+    const probes = colorProbeTexts(word, useMarkdownLinkFormat);
+
+    // 1. Exact primitive: color for the probe texts in order.
     if (!exactBroken) {
       const exact = api.getColorForLinkText;
       if (exact !== undefined) {
         try {
-          const color = exact(word.value);
-          if (color !== undefined && isSafeCssColor(color)) {
-            return color;
+          for (const text of probes) {
+            const color = exact(text);
+            if (color !== undefined && isSafeCssColor(color)) {
+              return color;
+            }
           }
         } catch (e) {
           exactBroken = true;
@@ -246,17 +346,15 @@ function createPeerColorResolver(api: LinkColorApiLike, isDark: boolean) {
       }
     }
 
-    // 2. Optional target map: target path (resolved) or text (phantom) keys.
+    // 2. Optional target map: LC's keys are cleaned link text (verified:
+    //    never a vault path), so the same probe list applies.
     if (!targetBroken && api.getTargetColorMap !== undefined) {
       try {
         if (!targetRead) {
           targetRaw = api.getTargetColorMap();
           targetRead = true;
         }
-        const keys = word.phantom
-          ? [word.value, word.value.toLowerCase()]
-          : [word.createdPath, word.value, word.value.toLowerCase()];
-        const color = readColorAt(targetRaw, keys);
+        const color = readColorAt(targetRaw, probes);
         if (color !== undefined) {
           return color;
         }
@@ -269,12 +367,18 @@ function createPeerColorResolver(api: LinkColorApiLike, isDark: boolean) {
     }
 
     // 3. Cache-key inversion (heuristic, verified for Link Colorer 2.0.8).
+    //    Inverted map keys are cleaned (lowercased) link texts, so try the
+    //    lowercase probe first and the raw text as a defensive fallback.
     if (!inversionBroken) {
       try {
         inverted ??= invertColorCacheByLinkText(api.getTextColorMap(), isDark);
-        return (
-          inverted.get(word.value.toLowerCase()) ?? inverted.get(word.value)
-        );
+        for (const text of probes) {
+          const color = inverted.get(text.toLowerCase()) ?? inverted.get(text);
+          if (color !== undefined) {
+            return color;
+          }
+        }
+        return undefined;
       } catch (e) {
         inversionBroken = true;
         setNote(
@@ -308,7 +412,12 @@ function describeError(e: unknown): string {
 export function buildInternalLinkSuggestionColors(
   app: unknown,
   words: readonly InternalLinkSuggestionColorInput[],
-  options: { enabled: boolean; isDarkTheme?: () => boolean },
+  options: {
+    enabled: boolean;
+    isDarkTheme?: () => boolean;
+    /** True when VC inserts markdown-format links (`useWikiLinks` off). */
+    useMarkdownLinkFormat?: boolean;
+  },
 ): InternalLinkSuggestionColors {
   if (!options.enabled || words.length === 0) {
     return { map: EMPTY_MAP, note: null };
@@ -327,6 +436,7 @@ export function buildInternalLinkSuggestionColors(
     const resolver = createPeerColorResolver(
       linkColorer,
       (options.isDarkTheme ?? defaultIsDarkTheme)(),
+      options.useMarkdownLinkFormat ?? false,
     );
     const map = new Map<string, string>();
     for (const word of words) {

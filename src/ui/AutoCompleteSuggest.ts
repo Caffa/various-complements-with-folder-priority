@@ -1656,7 +1656,13 @@ export class AutoCompleteSuggest
         createdPath: word.createdPath,
         phantom: word.phantom ?? false,
       })),
-      { enabled: true },
+      {
+        enabled: true,
+        // VC inserts `[alias](path.md)` when the vault's useMarkdownLinks is
+        // on; wiki-format links never carry the extension. LC keys colors by
+        // the target as written, so the probe key must follow the format.
+        useMarkdownLinkFormat: !this.appHelper.useWikiLinks,
+      },
     );
     this.internalLinkSuggestionColors = map;
 
