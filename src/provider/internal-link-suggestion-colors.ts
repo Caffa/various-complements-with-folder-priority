@@ -2,6 +2,23 @@ import {
   detectOptionalApis,
   type LinkColorApiLike,
 } from "../../shared-core/types";
+import type { InternalLinkSuggestionColorInput } from "./internal-link-suggestion-colors-probe";
+import {
+  colorProbeTexts,
+  describeError,
+  EMPTY_MAP,
+  isSafeCssColor,
+  readColorAt,
+  readColorEntries,
+} from "./internal-link-suggestion-colors-probe";
+
+// Public API surface preserved for consumers importing from this module (the
+// primitives live in internal-link-suggestion-colors-probe.ts now).
+export {
+  colorProbeTexts,
+  editorLinkKeyFromPath,
+} from "./internal-link-suggestion-colors-probe";
+export type { InternalLinkSuggestionColorInput };
 
 /**
  * Consumes Link Colorer's color API to paint internal-link suggestions the
@@ -17,7 +34,7 @@ import {
  *   displays), then the display-text chain as fallback; phantom (unresolved)
  *   words stay display-text keyed. All three stages below probe the same
  *   ordered list.
- * - Resolution fallback chain per suggestion value:
+ * - Default source (`any`): resolution fallback chain per suggestion value
  *   `getColorForLinkText(text)` (exact) → `getTargetColorMap()` (exact) →
  *   cache-key inversion of `getTextColorMap()` (heuristic, last resort).
  *   Inversion runs only for peers without a usable target map: when
@@ -27,30 +44,17 @@ import {
  *   never colored — it is skipped. It still runs for peers lacking the
  *   method and, preserving broken-peer degradation, when the target map
  *   threw this pass.
+ * - `cachedOnly` source: colors come exclusively from `getTargetColorMap()`
+ *   — the peer's pinned cache for links it has already colored (the current
+ *   page plus pages opened this session). No exact probe, no inversion: a
+ *   word resolves iff one of its editor keys is a key there; unpinned words
+ *   render the theme default. The user-facing A/B toggle for popup render
+ *   cost; unknown stored values fall back to `any`.
  * - All peer access is wrapped; any failure degrades to default rendering
  *   with at most one debug note per pass.
  * - No `vault.getMarkdownFiles()`, no vault scans, no detection result cached
  *   across passes.
  */
-
-export interface InternalLinkSuggestionColorInput {
-  /** The completion text displayed on the suggestion row. */
-  readonly value: string;
-  /** Resolved target path (for resolved words; the mentioning file for phantoms). */
-  readonly createdPath: string;
-  /** True for unresolved (phantom) links: `createdPath` is not a target key then. */
-  readonly phantom: boolean;
-}
-
-export interface InternalLinkSuggestionColors {
-  /** value -> CSS color. Missing/unsafe colors mean "render with the theme default". */
-  readonly map: ReadonlyMap<string, string>;
-  /**
-   * At most one debug line per pass explaining a degraded state, or null when
-   * the peer is simply absent (the normal case — stays silent).
-   */
-  readonly note: string | null;
-}
 
 /**
  * Link Colorer encodes the cleaned link text as the tail of its internal
@@ -72,88 +76,14 @@ const COLOR_CACHE_KEY_MODE_TOKENS = [
   "random",
 ] as const;
 
-const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
-
-/**
- * Colors are interpolated into `style="color: ..."`, so only accept values
- * made of safe color tokens (hex, rgb/hsl, percentages, var names). Blocks
- * `;`, quotes, braces, `url(` with schemes etc.
- */
-const SAFE_COLOR_PATTERN = /^[\w#(),.%\s-]+$/;
-
-function isSafeCssColor(color: string): boolean {
-  return color.length > 0 && SAFE_COLOR_PATTERN.test(color);
-}
-
-type ColorEntries = ReadonlyArray<readonly [string, string]>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-/**
- * Normalizes the peer's map-or-record returns defensively. The typed contract
- * (shared-core) says `ReadonlyMap`, the peer repo contract says
- * `Record<string, string>` — both accepted without guessing which one a given
- * build exposes. Returns undefined when the value is neither.
- */
-function readColorEntries(raw: unknown): ColorEntries | undefined {
-  if (!isRecord(raw)) {
-    return undefined;
-  }
-
-  // Map-like (covers Map from any realm): get + size, iterate via forEach.
-  if (typeof raw["get"] === "function" && typeof raw["size"] === "number") {
-    const entries: Array<readonly [string, string]> = [];
-    const forEach = raw["forEach"];
-    if (typeof forEach !== "function") {
-      return [];
-    }
-    forEach.call(raw, (value: unknown, key: unknown) => {
-      if (typeof key === "string" && typeof value === "string") {
-        entries.push([key, value]);
-      }
-    });
-    return entries;
-  }
-
-  // Plain record: own enumerable string keys.
-  const entries: Array<readonly [string, string]> = [];
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === "string") {
-      entries.push([key, value]);
-    }
-  }
-  return entries;
-}
-
-/**
- * Reads one color from the peer's map-or-record without copying it.
- * `undefined` when the value or any key lookup is absent/unsafe.
- */
-function readColorAt(
-  raw: unknown,
-  keys: readonly string[],
-): string | undefined {
-  if (!isRecord(raw)) {
-    return undefined;
-  }
-  const get = typeof raw["get"] === "function" ? raw["get"] : undefined;
-  for (const key of keys) {
-    if (get !== undefined) {
-      const viaGet = get.call(raw, key) as unknown;
-      if (typeof viaGet === "string" && isSafeCssColor(viaGet)) {
-        return viaGet;
-      }
-    }
-    const viaProp = Object.prototype.hasOwnProperty.call(raw, key)
-      ? (raw[key] as unknown)
-      : undefined;
-    if (typeof viaProp === "string" && isSafeCssColor(viaProp)) {
-      return viaProp;
-    }
-  }
-  return undefined;
+export interface InternalLinkSuggestionColors {
+  /** value -> CSS color. Missing/unsafe colors mean "render with the theme default". */
+  readonly map: ReadonlyMap<string, string>;
+  /**
+   * At most one debug line per pass explaining a degraded state, or null when
+   * the peer is simply absent (the normal case — stays silent).
+   */
+  readonly note: string | null;
 }
 
 /** Best-effort: recover the link text from a Link Colorer cache key. */
@@ -182,61 +112,6 @@ function findCacheKeySeparator(
     }
   }
   return separator;
-}
-
-/**
- * The editor-side key Link Colorer colors a resolved link by, derived from the
- * word's target path. Editor key facts (verified against LC 2.0.8 source):
- * `getColor` cleans text with optional prefix-strip + `trim().toLowerCase()`
- * and never touches file extensions — the link target is used exactly as
- * written in the document. Wiki links (`[[Folder/Note|alias]]`, and the wiki
- * text VC inserts) never carry the extension, while markdown-format links
- * (`[alias](Folder/Note.md)`) keep `.md`. VC decides that format per pass via
- * its `useWikiLinks` setting, so `useMarkdownLinkFormat` mirrors it.
- */
-export function editorLinkKeyFromPath(
-  createdPath: string,
-  useMarkdownLinkFormat: boolean,
-): string | undefined {
-  const cleaned = createdPath.trim().toLowerCase();
-  if (cleaned.length === 0) {
-    return undefined;
-  }
-  if (useMarkdownLinkFormat || !cleaned.endsWith(".md")) {
-    return cleaned;
-  }
-  return cleaned.slice(0, -".md".length);
-}
-
-/**
- * Ordered texts to probe the peer with, per word shape.
- *
- * The first entry must be the exact text Link Colorer colors the rendered
- * link by: its `getColorForLinkText` answers a (predicted) color for *any*
- * non-empty text, so a shape-mismatched first probe would win and the later
- * probes would never fire — the alias and folder-qualified display-text bug.
- *
- * - Phantom (unresolved) words: colored by display text in the editor; the
- *   unchanged value chain.
- * - Resolved words: path-derived editor key first, then the old display-text
- *   chain (`value` → lowercase `value`) as fallback, duplicates removed.
- */
-export function colorProbeTexts(
-  word: InternalLinkSuggestionColorInput,
-  useMarkdownLinkFormat: boolean,
-): readonly string[] {
-  const probes: string[] = [];
-  const push = (text: string): void => {
-    if (text.length > 0 && !probes.includes(text)) {
-      probes.push(text);
-    }
-  };
-  if (!word.phantom) {
-    push(editorLinkKeyFromPath(word.createdPath, useMarkdownLinkFormat) ?? "");
-  }
-  push(word.value);
-  push(word.value.toLowerCase());
-  return probes;
 }
 
 /**
@@ -418,8 +293,72 @@ function createPeerColorResolver(
   };
 }
 
-function describeError(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+/**
+ * One pass's resolver in `cachedOnly` source mode: colors come exclusively
+ * from the peer's `getTargetColorMap()` — Link Colorer's pinned color cache
+ * for links it has already colored (the current page plus pages opened this
+ * session). The exact probe and the cache-key inversion are never touched, so
+ * unpinned suggestions keep the theme default; a word resolves iff one of its
+ * editor keys (`colorProbeTexts` order) is a key in that map.
+ *
+ * Per-pass state and degradation semantics mirror
+ * {@link createPeerColorResolver}: one lazy target read (the map is probed
+ * O(words) in place, never copied — the pinned cache can be vault-sized),
+ * a latched break, at most one note. A missing member or a throw yields an
+ * empty pass map: the mode has no other source by design.
+ */
+function createCachedOnlyColorResolver(
+  api: LinkColorApiLike,
+  useMarkdownLinkFormat: boolean,
+) {
+  let note: string | null = null;
+
+  const setNote = (value: string) => {
+    // At most one debug line per pass: first failure reason wins.
+    if (note === null) {
+      note = value;
+    }
+  };
+
+  let targetBroken = false;
+  let targetRaw: unknown;
+  let targetRead = false;
+
+  const resolve = (
+    word: InternalLinkSuggestionColorInput,
+  ): string | undefined => {
+    if (targetBroken) {
+      return undefined;
+    }
+    const probes = colorProbeTexts(word, useMarkdownLinkFormat);
+    try {
+      if (!targetRead) {
+        targetRead = true;
+        if (api.getTargetColorMap === undefined) {
+          targetBroken = true;
+          setNote(
+            "Link Colorer getTargetColorMap is not available; cachedOnly colors nothing this pass.",
+          );
+          return undefined;
+        }
+        targetRaw = api.getTargetColorMap();
+      }
+      return readColorAt(targetRaw, probes);
+    } catch (e) {
+      targetBroken = true;
+      setNote(
+        `Link Colorer getTargetColorMap failed (${describeError(e)}); cachedOnly keeps the default color.`,
+      );
+      return undefined;
+    }
+  };
+
+  return {
+    resolve,
+    get note(): string | null {
+      return note;
+    },
+  };
 }
 
 /**
@@ -434,6 +373,15 @@ export function buildInternalLinkSuggestionColors(
   words: readonly InternalLinkSuggestionColorInput[],
   options: {
     enabled: boolean;
+    /**
+     * Where colors come from: `"cachedOnly"` colors only suggestions whose
+     * link text the peer has already pinned (its target color map); any
+     * other value — including unknown stored ones — means the default
+     * `"any"` full resolution chain. This is the user-facing A/B toggle for
+     * popup render cost: cachedOnly skips the exact probe and the inversion
+     * walk entirely.
+     */
+    source?: string;
     isDarkTheme?: () => boolean;
     /** True when VC inserts markdown-format links (`useWikiLinks` off). */
     useMarkdownLinkFormat?: boolean;
@@ -453,11 +401,15 @@ export function buildInternalLinkSuggestionColors(
       return { map: EMPTY_MAP, note };
     }
 
-    const resolver = createPeerColorResolver(
-      linkColorer,
-      (options.isDarkTheme ?? defaultIsDarkTheme)(),
-      options.useMarkdownLinkFormat ?? false,
-    );
+    const useMarkdownLinkFormat = options.useMarkdownLinkFormat ?? false;
+    const resolver =
+      options.source === "cachedOnly"
+        ? createCachedOnlyColorResolver(linkColorer, useMarkdownLinkFormat)
+        : createPeerColorResolver(
+            linkColorer,
+            (options.isDarkTheme ?? defaultIsDarkTheme)(),
+            useMarkdownLinkFormat,
+          );
     const map = new Map<string, string>();
     for (const word of words) {
       const color = resolver.resolve(word);

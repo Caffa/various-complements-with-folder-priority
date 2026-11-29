@@ -1658,6 +1658,11 @@ export class AutoCompleteSuggest
       })),
       {
         enabled: true,
+        // The source the user picked for the colorize A/B test (see
+        // ColorizeSource): 'cachedOnly' colors only links the peer has
+        // already pinned; any other stored value means the default 'any'
+        // chain (the helper normalizes).
+        source: this.settings.colorizeInternalLinkSuggestionsSource,
         // VC inserts `[alias](path.md)` when the vault's useMarkdownLinks is
         // on; wiki-format links never carry the extension. LC keys colors by
         // the target as written, so the probe key must follow the format.
