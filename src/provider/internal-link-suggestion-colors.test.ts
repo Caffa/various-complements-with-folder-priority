@@ -323,6 +323,217 @@ describe("buildInternalLinkSuggestionColors", () => {
     });
   });
 
+  describe("source mode cachedOnly (pin-only coloring)", () => {
+    it("answers only through the target map, never calling the exact API or the cache-key map", () => {
+      let exactCalls = 0;
+      let inversionCalls = 0;
+      let targetCalls = 0;
+      const app = appWith(
+        peerWith({
+          // A healthy exact API that answers everything: cachedOnly must not
+          // ask it, even though it would have predicted a color for every word.
+          getColorForLinkText: (text: string) => {
+            exactCalls++;
+            return "#predicted";
+          },
+          getTargetColorMap: () => {
+            targetCalls++;
+            return new Map([["chapter - t1", "#pinned"]]);
+          },
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+        source: "cachedOnly",
+      });
+      expect(result.map.get("Chapter - T1")).toBe("#pinned");
+      expect(exactCalls).toBe(0);
+      expect(inversionCalls).toBe(0);
+      // One lazy target-map read per pass.
+      expect(targetCalls).toBe(1);
+      expect(result.note).toBeNull();
+    });
+
+    it("resolves word shapes through their editor keys in the target map", () => {
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () =>
+            new Map([
+              ["notes/stories/note", "#alias-target"],
+              ["stories/note", "#qualified"],
+              ["my note", "#basename"],
+              ["unresolved notion", "#phantom"],
+            ]),
+          getLinkColorMap: () => new Map(),
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [
+          word({ value: "al", createdPath: "Notes/Stories/Note.md" }),
+          word({ value: "note", createdPath: "stories/note.md" }),
+          word({ value: "my note", createdPath: "My Note.md" }),
+          word({
+            value: "Unresolved Notion",
+            createdPath: "mentioning-file.md",
+            phantom: true,
+          }),
+        ],
+        { enabled: true, isDarkTheme: () => true, source: "cachedOnly" },
+      );
+      // The alias row colors by the path-derived editor key, not the display
+      // value; phantoms probe the display-text chain.
+      expect(result.map.get("al")).toBe("#alias-target");
+      expect(result.map.get("note")).toBe("#qualified");
+      expect(result.map.get("my note")).toBe("#basename");
+      expect(result.map.get("Unresolved Notion")).toBe("#phantom");
+    });
+
+    it("probes the markdown-format editor key when VC inserts markdown links", () => {
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () => new Map([["stories/note.md", "#md-pinned"]]),
+          getLinkColorMap: () => new Map(),
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [word({ value: "Al", createdPath: "Stories/Note.md" })],
+        {
+          enabled: true,
+          isDarkTheme: () => true,
+          useMarkdownLinkFormat: true,
+          source: "cachedOnly",
+        },
+      );
+      expect(result.map.get("Al")).toBe("#md-pinned");
+    });
+
+    it("leaves unpinned words uncolored (no map entry, default style)", () => {
+      let inversionCalls = 0;
+      const app = appWith(
+        peerWith({
+          // LC answers the exact API for any text, and its cache-key map even
+          // holds the word — cachedOnly must still not color it: the peer
+          // never pinned this link.
+          getColorForLinkText: () => "#predicted",
+          getTargetColorMap: () => new Map([["chapter - t1", "#pinned"]]),
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([
+              [
+                LC_CACHE_KEY.replace("chapter - t1", "unpinned note"),
+                "#inverted",
+              ],
+            ]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [word({ value: "Unpinned Note", createdPath: "Unpinned Note.md" })],
+        { enabled: true, isDarkTheme: () => true, source: "cachedOnly" },
+      );
+      expect(result.map.get("Unpinned Note")).toBeUndefined();
+      // The unresolvable word renders exactly as before: no inline style.
+      expect(
+        suggestionRowColorStyleAttr(result.map.get("Unpinned Note")),
+      ).toBeUndefined();
+      expect(inversionCalls).toBe(0);
+    });
+
+    it("yields an empty map with no note when nothing is pinned yet", () => {
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () => new Map(),
+          getLinkColorMap: () => new Map(),
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+        source: "cachedOnly",
+      });
+      expect(result.map.size).toBe(0);
+      expect(result.note).toBeNull();
+    });
+
+    it("yields an empty map with one single-line note when the member is missing", () => {
+      const app = appWith(peerWith({ getLinkColorMap: () => new Map() }));
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+        source: "cachedOnly",
+      });
+      expect(result.map.size).toBe(0);
+      expect(result.note).toContain("getTargetColorMap is not available");
+      expect(result.note?.includes("\n")).toBe(false);
+    });
+
+    it("latches a throwing target map: one note, one call, empty map", () => {
+      let targetCalls = 0;
+      const app = appWith(
+        peerWith({
+          getTargetColorMap: () => {
+            targetCalls++;
+            throw new Error("peer unloaded");
+          },
+          getLinkColorMap: () => new Map(),
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [word(), word({ value: "Second" })],
+        { enabled: true, isDarkTheme: () => true, source: "cachedOnly" },
+      );
+      expect(result.map.size).toBe(0);
+      expect(targetCalls).toBe(1);
+      expect(result.note).toContain("getTargetColorMap failed");
+      expect(result.note?.includes("\n")).toBe(false);
+    });
+  });
+
+  describe("color source fallback (migration-free read)", () => {
+    it("treats unknown stored source values exactly like the default 'any'", () => {
+      const app = appWith(
+        peerWith({
+          getColorForLinkText: (text: string) =>
+            text === "chapter - t1" || text === "Chapter - T1"
+              ? "#exact"
+              : undefined,
+          getTargetColorMap: () => new Map([["chapter - t1", "#pinned"]]),
+          getLinkColorMap: () => new Map([[LC_CACHE_KEY, "#inverted"]]),
+        }),
+      );
+      const options = { enabled: true, isDarkTheme: () => true } as const;
+      const asAny = buildInternalLinkSuggestionColors(app, [word()], {
+        ...options,
+        source: "any",
+      });
+      const asUndefined = buildInternalLinkSuggestionColors(
+        app,
+        [word()],
+        options,
+      );
+      const asUnknown = buildInternalLinkSuggestionColors(app, [word()], {
+        ...options,
+        source: "totally-unknown-stored-value",
+      });
+      // The default chain (exact probe first) still runs for the legacy
+      // setting values; "any" and unset stay byte-identical.
+      expect([...asAny.map.entries()]).toEqual([["Chapter - T1", "#exact"]]);
+      expect([...asUndefined.map.entries()]).toEqual([...asAny.map.entries()]);
+      expect(asUndefined.note).toBe(asAny.note);
+      expect([...asUnknown.map.entries()]).toEqual([...asAny.map.entries()]);
+      expect(asUnknown.note).toBe(asAny.note);
+    });
+  });
+
   describe("graceful degradation", () => {
     it("stays silent (no note) when the peer is absent or disabled", () => {
       const result = buildInternalLinkSuggestionColors({}, [word()], {
