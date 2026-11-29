@@ -35,13 +35,22 @@ fallback runs even with a pass-sized peer map, and fails catastrophically when
 the peer's map is vault-sized, because inversion cost is **O(peer map size),
 not O(words)** and is paid once per pass regardless of how many words miss.
 
-### Ranked follow-ups (proposals only — nothing implemented in this change)
+**Update (same day): follow-up C1 is implemented** — the consumer now skips
+the stage-3 cache-key inversion walk whenever the peer exposes
+`getTargetColorMap` (its keys already equal the cleaned cache-key tails this
+inversion recovers) and it did not throw this pass. Per-pass cost drops to
+**0.019–0.026 ms at N=50** in every regime and the vault-sized peer-map case
+falls **13.1 → 0.019 ms** (§6 before/after). Inversion remains only for
+peers lacking the method (older LC builds) and for a thrown target map, at
+the pre-C1 costs this summary records.
 
-| Idea                                                                                                                                                                                           | Expected impact                                         | Effort    | Risk                                                                  |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | --------- | --------------------------------------------------------------------- |
-| **C1. Skip cache-key inversion when `getTargetColorMap` exists** (its keys are the same cleaned link texts as the cache-key tails — inversion can only add entries for texts LC never colored) | 5.5 ms → ~0.6 ms @ N=2000; 13.1 ms → ~0.02 ms @ 10k map | ~5 lines  | Low (last-resort colors disappear for never-colored texts — cosmetic) |
-| **C2. If inversion must stay: bound it** (cap entries walked, or skip when map size ≫ words this pass)                                                                                         | 10k-map case → ≤0.1 ms                                  | ~10 lines | Low-medium (incomplete map ⇒ scattered default colors)                |
-| **C3. Only invert when a miss actually needs stage 3 more than once per pass** (already the case — cost is the walk itself, not the lookup)                                                    | — (documents why C1/C2 are the real levers)             | —         | —                                                                     |
+### Ranked follow-ups (C1 implemented the same day — §6; C2/C3 remain proposals)
+
+| Idea                                                                                                                                                                                                                      | Expected impact                                                   | Effort    | Risk                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | --------- | --------------------------------------------------------------------- |
+| **C1. Skip cache-key inversion when `getTargetColorMap` exists** (its keys are the same cleaned link texts as the cache-key tails — inversion can only add entries for texts LC never colored) — **implemented same day** | measured: 5.5 → 0.657 ms @ N=2000; 13.1 → 0.019 ms @ 10k map (§6) | ~5 lines  | Low (last-resort colors disappear for never-colored texts — cosmetic) |
+| **C2. If inversion must stay: bound it** (cap entries walked, or skip when map size ≫ words this pass)                                                                                                                    | 10k-map case → ≤0.1 ms                                            | ~10 lines | Low-medium (incomplete map ⇒ scattered default colors)                |
+| **C3. Only invert when a miss actually needs stage 3 more than once per pass** (already the case — cost is the walk itself, not the lookup)                                                                               | — (documents why C1/C2 are the real levers)                       | —         | —                                                                     |
 
 ---
 
@@ -81,8 +90,9 @@ not O(words)** and is paid once per pass regardless of how many words miss.
 ## 2. Scenario matrix (one pass over N unique internal-link words)
 
 Final run: 2026-11-29T07:12:14.779Z, Node v25.6.1 (darwin/arm64), 20 warmup +
-30 measured iterations. `frame-budget` uses the house rule (p95: green < 5 ms,
-yellow ≤ 16.7 ms, red > 16.7 ms).
+30 measured iterations — this is the **pre-C1** run; §6 records the post-C1
+final run and the before/after comparison. `frame-budget` uses the house rule
+(p95: green < 5 ms, yellow ≤ 16.7 ms, red > 16.7 ms).
 
 | Scenario                                              | p50 ms | p95 ms | µs/word (p50) | frame-budget |
 | ----------------------------------------------------- | -----: | -----: | ------------: | ------------ |
@@ -121,7 +131,9 @@ yellow ≤ 16.7 ms, red > 16.7 ms).
 | mock overhead raw mock fn ×1e5                        |  3.538 |  3.854 |    35 ns/call | green        |
 
 Per-pass peer member calls under the healthy/broken mocks (instrumentation,
-fresh mock per row — proves which optional members the consumer really calls):
+fresh mock per row — proves which optional members the consumer really calls;
+pre-C1: the healthy peer still answered `getTextColorMap` once per pass —
+post-C1 it is never called, §6):
 
 | Words | peer                   | getColorForLinkText | getTargetColorMap | getTextColorMap | getVersion | getColorRevision |
 | ----: | ---------------------- | ------------------: | ----------------: | --------------: | ---------: | ---------------: |
@@ -133,7 +145,9 @@ fresh mock per row — proves which optional members the consumer really calls):
 
 ### 3a. Where the healthy-path time goes (CPU profile, `--cpu-prof`)
 
-Self-time across the whole bench run: `findCacheKeySeparator` 43.4%,
+Self-time across the whole bench run (**pre-C1 run**; post-C1 the inversion
+walk is never entered for peers exposing `getTargetColorMap`, §6):
+`findCacheKeySeparator` 43.4%,
 `invertColorCacheByLinkText` 17.4%, mock `getColorForLinkText` 8.3%, GC 7.0%.
 That is ~60% of all sampled time inside the cache-key inversion walk — the
 stage-3 fallback that inverts the peer's **entire** `getTextColorMap()` into
@@ -194,11 +208,13 @@ i.e. run-to-run layout noise dominates the filter+map allocation). Render-side
 ## 4. Verdict vs the plan's gates
 
 - `colorizeInternalLinkSuggestions` default-on gate ("< 0.1 ms with peer
-  present", 50-link sample): **not met in all regimes** — passes at
-  0.018–0.021 ms when the peer answers everything (exact/target), fails at
-  0.163 ms once inversion runs, fails at 13.1 ms with a vault-sized peer map.
-  Recommend C1 (skip inversion when `getTargetColorMap` exists) before any
-  default-on decision, then re-run this bench.
+  present", 50-link sample): **met after C1 (implemented the same day)** —
+  0.019–0.026 ms across the healthy regimes at N=50, and the vault-sized
+  peer-map hazard is eliminated (10k-entry map: 13.1 → 0.019 ms; §6).
+  Pre-C1 this failed at 0.163 ms (inversion) and 13.1 ms (vault-sized map).
+- Residual hazard (unchanged, out of the C1 contract): peers **without**
+  `getTargetColorMap` (older LC builds) still pay the O(peer-map) inversion
+  walk — the pre-C1 numbers apply; no post-C1 scenario mocks that shape.
 - The per-pass no-op contract (setting off) and graceful degradation (peer
   absent / broken) are verified within budget.
 - The remaining plan gate items (50-link color correctness sample, load-order
@@ -217,15 +233,129 @@ Output: printed markdown + `bench/results/latest-colorize.md` and
 
 Files: `bench/scenarios/colorize.ts` (mocks + scenario matrix),
 `bench/colorize-main.ts` (runner main), `bench/colorize-run.mjs` (esbuild +
-node wrapper), `package.json` (`benchmark:colorize` script). Production
-`src/` untouched.
+node wrapper), `package.json` (`benchmark:colorize` script). The only `src/`
+change is the post-C1 stage-3 skip in
+`src/provider/internal-link-suggestion-colors.ts` (§6).
+
+## 6. Follow-up C1 — skip stage-3 inversion when `getTargetColorMap` exists (implemented)
+
+Implemented 2026-11-29, after the pre-C1 run recorded in §2: when the peer
+exposes `getTargetColorMap` **and it did not throw this pass**, stage 3
+(cache-key inversion, O(peer map size)) never runs. The map's keys already
+equal the cleaned link texts the inversion would recover from the cache-key
+tails, so the walk could only surface colors for texts LC never colored.
+Stage 3 still runs for peers without the method (older LC builds, graceful
+degradation unchanged) and when the target map **threw** (broken-peer
+behavior preserved; the pass latches the member, so no later call covers
+it within that pass). Behavior is pinned in
+`src/provider/internal-link-suggestion-colors.test.ts` ("cache-key inversion
+gating (stage 3, follow-up C1)"), and the bench gained a build-time guard
+that throws if `getTextColorMap` is ever called while `getTargetColorMap`
+is present and working.
+
+Post-C1 final run: 2026-11-29T07:16:46.184Z, Node v25.6.1 (darwin/arm64),
+same host as the pre-C1 run, 20 warmup + 30 measured iterations.
+
+| Scenario                                                        | p50 ms | p95 ms | µs/word (p50) | frame-budget |
+| --------------------------------------------------------------- | -----: | -----: | ------------: | ------------ |
+| N=50 setting off (no-op path)                                   |  0.000 |  0.000 |         0.004 | green        |
+| N=50 peer absent (detection only)                               |  0.001 |  0.001 |         0.012 | green        |
+| N=50 peer healthy (20% misses, inversion path)                  |  0.025 |  0.036 |         0.509 | green        |
+| N=50 ui pipeline (filter+map+build, healthy)                    |  0.026 |  0.031 |         0.511 | green        |
+| N=50 peer broken (getters throw)                                |  0.027 |  0.028 |         0.548 | green        |
+| N=200 setting off (no-op path)                                  |  0.000 |  0.000 |         0.000 | green        |
+| N=200 peer absent (detection only)                              |  0.000 |  0.000 |         0.002 | green        |
+| N=200 peer healthy (20% misses, inversion path)                 |  0.092 |  0.111 |         0.458 | green        |
+| N=200 ui pipeline (filter+map+build, healthy)                   |  0.092 |  0.106 |         0.458 | green        |
+| N=200 peer broken (getters throw)                               |  0.040 |  0.051 |         0.200 | green        |
+| N=500 setting off (no-op path)                                  |  0.000 |  0.000 |         0.000 | green        |
+| N=500 peer absent (detection only)                              |  0.000 |  0.000 |         0.001 | green        |
+| N=500 peer healthy (20% misses, inversion path)                 |  0.238 |  0.287 |         0.475 | green        |
+| N=500 ui pipeline (filter+map+build, healthy)                   |  0.246 |  0.285 |         0.493 | green        |
+| N=500 peer broken (getters throw)                               |  0.072 |  0.091 |         0.144 | green        |
+| N=1000 setting off (no-op path)                                 |  0.000 |  0.000 |         0.000 | green        |
+| N=1000 peer absent (detection only)                             |  0.000 |  0.000 |         0.000 | green        |
+| N=1000 peer healthy (20% misses, inversion path)                |  0.385 |  0.509 |         0.385 | green        |
+| N=1000 ui pipeline (filter+map+build, healthy)                  |  0.390 |  0.543 |         0.390 | green        |
+| N=1000 peer broken (getters throw)                              |  0.123 |  0.173 |         0.123 | green        |
+| N=2000 setting off (no-op path)                                 |  0.000 |  0.000 |         0.000 | green        |
+| N=2000 peer absent (detection only)                             |  0.000 |  0.000 |         0.000 | green        |
+| N=2000 peer healthy (20% misses, inversion path)                |  0.657 |  0.782 |         0.328 | green        |
+| N=2000 ui pipeline (filter+map+build, healthy)                  |  0.751 |  0.858 |         0.376 | green        |
+| N=2000 peer broken (getters throw)                              |  0.189 |  0.275 |         0.094 | green        |
+| N=50 peer healthy, misses answered at target map                |  0.021 |  0.022 |         0.414 | green        |
+| N=50 peer healthy, misses answered at exact api (0)             |  0.020 |  0.024 |         0.392 | green        |
+| N=2000 peer healthy, misses answered at target map              |  0.655 |  0.783 |         0.328 | green        |
+| N=2000 peer healthy, misses answered at exact api (0)           |  0.589 |  0.738 |         0.295 | green        |
+| N=50 peer healthy + target map present, 20% misses (C1 guard)   |  0.019 |  0.019 |         0.374 | green        |
+| N=500 peer healthy + target map present, 20% misses (C1 guard)  |  0.181 |  0.240 |         0.363 | green        |
+| N=2000 peer healthy + target map present, 20% misses (C1 guard) |  0.664 |  0.834 |         0.332 | green        |
+| N=50 peer healthy, 10k-entry peer cache map                     |  0.019 |  0.019 |         0.377 | green        |
+| render-side styleAttr (50 rows, warm pass map)                  |  0.006 |  0.006 |         0.116 | green        |
+| mock overhead wrapped getColorForLinkText ×1e5                  |  3.393 |  3.477 |    34 ns/call | green        |
+| mock overhead raw mock fn ×1e5                                  |  3.694 |  4.027 |    37 ns/call | green        |
+
+The new guard row `peer healthy + target map present, 20% misses (no
+inversion)` reuses the stage-2 control mock (`missStage: "target"`) and
+asserts, once at bench build time, that `peer.calls.textMap === 0` after a
+full pass and that at least one word resolved: stage 2 answers the misses
+with O(1) lookups, the O(peer-map) walk never runs. Its numbers match the
+"misses answered at target map" control rows, as expected.
+
+### Before/after — affected scenarios only
+
+(pre-C1 final run 2026-11-29T07:12:14.779Z vs post-C1 final run
+2026-11-29T07:16:46.184Z, same host and iteration counts; p50 ms.)
+
+| Scenario                                              | pre-C1 | post-C1 | change |
+| ----------------------------------------------------- | -----: | ------: | ------ |
+| N=50 peer healthy (20% misses, inversion-path mock)   |  0.163 |   0.025 | 6.5×   |
+| N=200 peer healthy (20% misses, inversion-path mock)  |  0.603 |   0.092 | 6.6×   |
+| N=500 peer healthy (20% misses, inversion-path mock)  |  1.332 |   0.238 | 5.6×   |
+| N=1000 peer healthy (20% misses, inversion-path mock) |  2.710 |   0.385 | 7.0×   |
+| N=2000 peer healthy (20% misses, inversion-path mock) |  5.519 |   0.657 | 8.4×   |
+| N=2000 ui pipeline (filter+map+build, healthy)        |  5.412 |   0.751 | 7.2×   |
+| N=50 peer healthy, 10k-entry peer cache map           | 13.100 |   0.019 | 689×   |
+| N=2000 misses answered at target map (control)        |  0.611 |   0.655 | ~1×    |
+| N=2000 misses answered at exact api (control)         |  0.549 |   0.589 | ~1×    |
+| healthy pass `getTextColorMap` calls (N=50 / N=2000)  |  1 / 1 |   0 / 0 | —      |
+
+Unaffected controls (setting off, peer absent, peer broken, render-side
+`styleAttr`, mock overhead) moved within run-to-run noise (~1×).
+
+Reading the post-C1 healthy rows honestly:
+
+- In the "inversion path" mock the 20% designed misses now fall through
+  stage 2 unanswered and render the theme default — C1's accepted cosmetic
+  tradeoff (inversion could only color texts LC never colored, and LC's
+  real `getTargetColorMap` is keyed by the same cache-key tails, so the
+  mock's divergent maps model a shape real LC does not produce). Those rows
+  measure stage-1 probes plus one stage-2 map read (~0.33–0.51 µs/word),
+  the shape the pre-C1 exact/target regimes showed.
+- The plan's ≤0.1 ms gate at the 50-link sample now passes in every healthy
+  regime (0.019–0.026 ms), removing the "conditional" verdict for peers
+  that expose `getTargetColorMap` (LC 2.0.8+).
+- All bench mocks expose `getTargetColorMap`, so no post-C1 scenario
+  exercises the residual inversion path (method-less peers); its cost
+  stands as the pre-C1 numbers in §2.
+- Mock getters are O(1) (LC-side per-call cost out of scope, §1); the skip
+  is structural — the O(peer-map) walk cannot run when the method works,
+  whatever LC's real getter cost turns out to be.
 
 ## Verification
 
 - `pnpm typecheck` clean (bench files are outside its `include`, they are
-  esbuild-bundled; no src changes).
-- `pnpm test` — 707/707 tests passing across 23 suites (unchanged by this
-  change; the bench is not part of the jest run, matching how `bench/` is
-  excluded today).
-- `npx prettier --check bench/scenarios/colorize.ts bench/colorize-main.ts
-bench/colorize-run.mjs` clean.
+  esbuild-bundled).
+- `pnpm test` — 711/711 tests passing across 23 suites: the 707 pre-existing
+  tests plus 4 new stage-3 gating pins in
+  `src/provider/internal-link-suggestion-colors.test.ts` (resolve via
+  target-map keys without consulting the cache-key map; skip inversion when
+  the target map answers nothing; still run when the peer lacks
+  `getTargetColorMap`; still run when it throws), with the phantom-word
+  fallback test re-pinned to the C1 behavior (no last-resort color when a
+  target map exists). The bench is not part of the jest run (excluded).
+- `npx prettier --check` clean on
+  `src/provider/internal-link-suggestion-colors.ts`, its test,
+  `bench/scenarios/colorize.ts`, `bench/colorize-main.ts`, and this doc.
+- Bench re-run post-C1: `node bench/colorize-run.mjs` (§6 numbers;
+  `bench/results/latest-colorize.*` refreshed, gitignored).

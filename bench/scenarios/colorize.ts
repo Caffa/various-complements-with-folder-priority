@@ -117,9 +117,13 @@ const LC_CACHE_KEY_HEAD = "vibrant-dark-r0-5381-70-90-60-75";
 /**
  * Healthy LC mock. Deterministic colors per cleaned text; MISS_SHARE of the
  * pass's words miss the exact API. Where those misses are answered decides
- * which fallback stages run (and dominates the pass cost, see the research doc):
- * - missStage "full": absent from exact AND target maps -> cache-key inversion
- *   walks the peer's whole `getTextColorMap()` once per pass (worst case).
+ * which fallback stages run:
+ * - missStage "full": absent from exact AND target maps. Pre-C1 these words
+ *   fell to cache-key inversion, walking the peer's whole `getTextColorMap()`
+ *   once per pass (worst case). The consumer now skips stage 3 whenever
+ *   `getTargetColorMap` exists and did not throw, so these words render the
+ *   default color and the map is never walked; the walk remains only for
+ *   peers without that method.
  * - missStage "target": answered by `getTargetColorMap()` (stage 2), no inversion.
  * - missStage "none": every word exact-hits (best case).
  * `cacheMapMultiplier` pads the peer's cache map with unrelated entries to
@@ -344,8 +348,42 @@ export function colorizeScenarios(): ColorizeScenario[] {
     }
   }
 
+  // Follow-up C1 guard + cost row: a healthy peer whose getTargetColorMap
+  // answers the 20% exact-misses. Its keys are the same cleaned link texts as
+  // the cache-key tails, so stage 2 must resolve every miss with O(1)
+  // lookups and the O(peer-map) cache-key inversion walk must never run. The
+  // mock's getTextColorMap counter is the spy — inversion calls it exactly
+  // once (lazily memoized), so textMap === 0 after a pass proves inversion
+  // did not run. Asserted once here, untimed; a regression that re-enables
+  // inversion for target-map peers fails the bench loudly at build time.
+  for (const n of [50, 500, 2000] as const) {
+    const words = makeWords(n);
+    const peer = makeHealthyPeer(words, 1, 7, "target");
+    const app = appWithPeer(peer);
+    const { map } = buildInternalLinkSuggestionColors(app, words, on);
+    if (peer.calls.textMap !== 0) {
+      throw new Error(
+        `cache-key inversion ran although getTargetColorMap is present ` +
+          `(getTextColorMap calls: ${peer.calls.textMap}); stage-3 skip regressed`,
+      );
+    }
+    if (map.size === 0) {
+      throw new Error(
+        "target-map scenario resolved no colors; stage-2 resolution broken",
+      );
+    }
+    out.push({
+      name: `colorize N=${n} peer healthy + target map present, 20% misses (no inversion)`,
+      words: n,
+      run: () => timed(() => buildInternalLinkSuggestionColors(app, words, on)),
+    });
+  }
+
   // Oversized realistic vault: the pass is 50 words but the peer's cache-key
-  // map holds 10k entries; one miss-word triggers the full inversion walk.
+  // map holds 10k entries. Before C1 a single miss-word triggered the full
+  // O(map) inversion walk here; with the skip (this peer exposes
+  // getTargetColorMap and it did not throw) the map is never read, so the
+  // row must stay near the stage-2 rows regardless of cacheMapMultiplier.
   {
     const words = makeWords(50);
     const oversizedApp = appWithPeer(makeHealthyPeer(words, 200, 11));
