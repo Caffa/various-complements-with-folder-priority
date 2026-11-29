@@ -81,3 +81,30 @@ Verification (VC):
 ## User notification
 Notify Discord user 141798255112617984 when the implementation is ready for review
 or if a decision is needed.
+
+## Outcome (2026-11-29)
+
+Shipped: Phase 1 on the Link Colorer side (LC commits `a0dd98f`, `5805050`, `aa2746f`:
+`getColorForLinkText`, `getVersion`/`getColorRevision`, `getTargetColorMap`) and
+Phase 2 on the VC side (VC `46763a9`, `310a27e`), plus a follow-up probe-key fix
+(VC, same day): suggestion colors resolve through a path-derived editor key per
+word shape — wiki keys strip the trailing `.md`, markdown keys keep it, phantoms
+stay display-text keyed — because LC colors links by their target text as
+written, not by the alias a suggestion row displays. Cache-key inversion now
+recognizes all four LC hash-mode tokens (`strict-full`, `strict-acronym`,
+`phonetic-ipa`, `random`; LC defaults to `strict-full`).
+
+Corrected LC facts (verified in LC 2.0.8 source, superseding this plan's sketch):
+maps were read as target-path-keyed; they are not. LC's cached map is keyed by
+its internal cache key (`${palette}-${theme}-r${rev}-${seed}-${ranges}-${modeKey}-${cleanedText}`)
+and `getTargetColorMap()` inverts that to cleaned *link text* — never a vault
+path. LC itself never strips `.md`; the with/without-`.md` split comes from the
+link syntax in the document.
+
+Caveats:
+- A predicted color on a cache miss can differ from the editor for at most one
+  suggestion pass — cosmetic and self-healing: the miss prediction matches Live
+  Preview's first paint, not the load-balanced pin the editor later converges on.
+- Measurement gates (50-link sample, ≤0.1 ms pass cost, all load orders) are
+  still pending before `colorizeInternalLinkSuggestions` may ever default on.
+- Manual end-to-end verification in the real vault is pending.
