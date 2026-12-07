@@ -520,8 +520,13 @@ export class InternalLinkWordProvider {
    * touch their words. Resolved words are found via wordsByPath; phantom
    * words are matched by lowercased link text (not by their source path's
    * target-ness, which was the old restampFileTier quirk).
+   *
+   * With `force`, the delta ignores the previous snapshot state and covers
+   * every key of the fresh snapshot: use it after the word objects themselves
+   * were replaced (patch/rebuild/annotation pass) — the delta state cannot
+   * know which word objects are new, so a plain delta could restamp nothing.
    */
-  restampCurrentFileRank(activePath: string | null): void {
+  restampCurrentFileRank(activePath: string | null, force = false): void {
     if (!activePath) {
       return;
     }
@@ -534,7 +539,18 @@ export class InternalLinkWordProvider {
       targetOffsets: this.lastTargetOffsets,
       unresolvedNameOffsets: this.lastUnresolvedNameOffsets,
     };
-    const delta = computeRankStampDeltas(prev, next);
+    const delta = force
+      ? {
+          changedTargetPaths: new Set([
+            ...next.targets.keys(),
+            ...next.targetOffsets.keys(),
+          ]),
+          changedUnresolvedNames: new Set([
+            ...next.unresolvedNames.keys(),
+            ...next.unresolvedNameOffsets.keys(),
+          ]),
+        }
+      : computeRankStampDeltas(prev, next);
 
     // Resolved words (basename + aliases share createdPath): restamp every
     // word whose target path gained/lost a link or changed offset. Phantoms

@@ -787,4 +787,98 @@ describe("restampCurrentFileRank", () => {
     expect(alias?.lastLinkOffset).toBe(90);
     expect(alias?.fileTierFrequency).toBe(2);
   });
+
+  it("patchFiles + forced restamp keeps tier stamps on replaced word objects", () => {
+    const resolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { "Characters/John.md": 1 },
+    };
+    const unresolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { Ghost: 1 },
+    };
+    // Retained so the cache can change after createCachedApp(): getFileCache
+    // reads options.cacheLinks on every call.
+    const cacheOptions: {
+      cacheLinks: { link: string; offset: number }[];
+      resolve: (link: string) => string | null;
+    } = {
+      cacheLinks: [
+        { link: "John", offset: 10 },
+        { link: "Ghost", offset: 50 },
+      ],
+      resolve: (link) => (link === "John" ? "Characters/John.md" : null),
+    };
+    const app = createCachedApp(resolvedLinks, unresolvedLinks, cacheOptions);
+    const appHelper = createAppHelper({
+      searchPhantomLinks: () =>
+        Object.entries(unresolvedLinks).flatMap(([path, links]) =>
+          Object.keys(links).map((link) => ({ path, link })),
+        ),
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(baseOption);
+
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(true);
+    expect(phantomWord(provider, "Ghost")?.fileTier).toBe(true);
+    expect(phantomWord(provider, "Ghost")?.lastLinkOffset).toBe(50);
+
+    // An edit adds [[Bob]] at offset 5000; the freshness restamp runs while
+    // no word object for Bob exists yet, saving the updated snapshot state.
+    unresolvedLinks["Notes/Active.md"] = { Ghost: 1, Bob: 1 };
+    cacheOptions.cacheLinks = [
+      { link: "John", offset: 10 },
+      { link: "Ghost", offset: 50 },
+      { link: "Bob", offset: 5000 },
+    ];
+    provider.restampCurrentFileRank("Notes/Active.md");
+
+    // patchFiles replaces Active.md's word objects with fresh, unstamped
+    // ones. The delta state is already up to date, so only a FORCED restamp
+    // re-stamps them — a plain restamp would find no changed keys and do
+    // nothing (verified: this test fails with a plain restamp).
+    provider.patchFiles(new Set(["Notes/Active.md"]));
+    provider.restampCurrentFileRank("Notes/Active.md", true);
+
+    const john = resolvedWord(provider, "John");
+    const ghost = phantomWord(provider, "Ghost");
+    const bob = phantomWord(provider, "Bob");
+    // John was not patched: unchanged.
+    expect(john?.fileTier).toBe(true);
+    expect(john?.lastLinkOffset).toBe(10);
+    expect(ghost?.fileTier).toBe(true);
+    expect(ghost?.lastLinkOffset).toBe(50);
+    expect(bob?.fileTier).toBe(true);
+    expect(bob?.lastLinkOffset).toBe(5000);
+  });
+
+  it("non-forced restamp with unchanged state leaves words untouched", () => {
+    const app = createCachedApp(
+      { "Notes/Active.md": { "Characters/John.md": 1 } },
+      { "Notes/Active.md": { GhostLink: 1 } },
+      {
+        cacheLinks: [
+          { link: "John", offset: 10 },
+          { link: "GhostLink", offset: 50 },
+        ],
+        resolve: (link) => (link === "John" ? "Characters/John.md" : null),
+      },
+    );
+    const appHelper = createAppHelper({
+      searchPhantomLinks: () => [
+        { path: "Notes/Active.md", link: "GhostLink" },
+      ],
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(cachedBaseOption);
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(phantomWord(provider, "GhostLink")?.lastLinkOffset).toBe(50);
+
+    // Nothing changed since the previous call, so the delta is empty and no
+    // word is written — even when a stamp was corrupted behind the provider's
+    // back (e.g. by a stale annotate rankData). force is the escape hatch.
+    const ghost = phantomWord(provider, "GhostLink")!;
+    ghost.lastLinkOffset = 9999;
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(phantomWord(provider, "GhostLink")?.lastLinkOffset).toBe(9999);
+  });
 });
