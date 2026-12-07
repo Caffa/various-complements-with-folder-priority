@@ -16,6 +16,7 @@ import {
   TFile,
 } from "obsidian";
 import { AppHelper } from "../app-helper";
+import type { LinkRankData } from "../model/LinkRank";
 import type { InternalLinkWord, Word } from "../model/Word";
 import { ColumnDelimiter } from "../option/ColumnDelimiter";
 import { DescriptionOnSuggestion } from "../option/DescriptionOnSuggestion";
@@ -72,6 +73,20 @@ function buildLogMessage(message: string, msec: number) {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Keys of `map` that `isLive` reports as absent from the fresh snapshot. */
+function missingKeys<T>(
+  map: Map<string, T> | undefined,
+  isLive: (key: string) => boolean,
+): Set<string> {
+  const stale = new Set<string>();
+  for (const key of map?.keys() ?? []) {
+    if (!isLive(key)) {
+      stale.add(key);
+    }
+  }
+  return stale;
 }
 
 export type IndexedWords = {
@@ -696,6 +711,7 @@ export class AutoCompleteSuggest
     // Wave B: consume the annotate iterator in slices budgeted by the rIC
     // deadline (or a 2000-word fallback when rIC is unavailable).
     let iterator: Generator<void> | null = null;
+    let capturedRankData: LinkRankData | undefined;
     let rankDataTried = false;
 
     const runSlice = (deadline: any) => {
@@ -711,6 +727,7 @@ export class AutoCompleteSuggest
             capturedActivePath,
             capturedLimitingFolder,
           );
+          capturedRankData = rankData;
           iterator = this.internalLinkWordProvider.createAnnotateIterator(
             capturedActivePath,
             capturedLimitingFolder,
@@ -737,10 +754,46 @@ export class AutoCompleteSuggest
           // with the captured path: if the user switched files mid-pass
           // the generation guard aborted these slices long before done.
           if (this.settings?.folderPriority?.enabled && !this.unloaded) {
-            this.internalLinkWordProvider.restampCurrentFileRank(
+            const snap = this.internalLinkWordProvider.restampCurrentFileRank(
               capturedActivePath,
               true,
             );
+            // The forced restamp covers the snapshot's own keys, but the
+            // captured (stale) rankData may also have stamped keys the live
+            // snapshot no longer has — resurrected tier-1 priority nothing
+            // later would repair. Demote every captured key that is absent
+            // from the fresh snapshot.
+            if (snap && capturedRankData) {
+              const hasTargetKey = (key: string) =>
+                snap.targets.has(key) || snap.targetOffsets.has(key);
+              const hasUnresolvedName = (key: string) =>
+                snap.unresolvedNames.has(key) ||
+                snap.unresolvedNameOffsets.has(key);
+              const staleTargets = new Set([
+                ...missingKeys(
+                  capturedRankData.currentFileTargets,
+                  hasTargetKey,
+                ),
+                ...missingKeys(
+                  capturedRankData.currentFileTargetOffsets,
+                  hasTargetKey,
+                ),
+              ]);
+              const staleNames = new Set([
+                ...missingKeys(
+                  capturedRankData.currentFileUnresolvedNames,
+                  hasUnresolvedName,
+                ),
+                ...missingKeys(
+                  capturedRankData.currentFileUnresolvedNameOffsets,
+                  hasUnresolvedName,
+                ),
+              ]);
+              this.internalLinkWordProvider.demoteStaleStampKeys(
+                staleTargets,
+                staleNames,
+              );
+            }
           }
           break;
         }

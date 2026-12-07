@@ -952,4 +952,134 @@ describe("restampCurrentFileRank", () => {
     expect(phantomWord(provider, "Ghost")?.lastLinkOffset).toBe(990);
     expect(resolvedWord(provider, "John")?.lastLinkOffset).toBe(10);
   });
+
+  it("forced restamp demotes words whose links were removed from the snapshot", () => {
+    const resolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { "Characters/John.md": 1 },
+    };
+    const unresolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { GhostLink: 1 },
+    };
+    const cacheOptions: {
+      cacheLinks: { link: string; offset: number }[];
+      resolve: (link: string) => string | null;
+    } = {
+      cacheLinks: [
+        { link: "John", offset: 10 },
+        { link: "GhostLink", offset: 50 },
+      ],
+      resolve: (link) => (link === "John" ? "Characters/John.md" : null),
+    };
+    const app = createCachedApp(resolvedLinks, unresolvedLinks, cacheOptions);
+    const appHelper = createAppHelper({
+      searchPhantomLinks: () => [
+        { path: "Notes/Active.md", link: "GhostLink" },
+      ],
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(cachedBaseOption);
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(true);
+    expect(resolvedWord(provider, "John")?.lastLinkOffset).toBe(10);
+    expect(phantomWord(provider, "GhostLink")?.fileTier).toBe(true);
+    expect(phantomWord(provider, "GhostLink")?.lastLinkOffset).toBe(50);
+
+    // Both links are removed at restamp time (e.g. while an in-flight
+    // annotate pass holds rankData that still contains them). A forced
+    // restamp must demote the removed keys, not only stamp the snapshot's
+    // surviving ones — under the old keys-only force, fileTier stayed true
+    // with a stale lastLinkOffset and no later restamp could repair it.
+    delete resolvedLinks["Notes/Active.md"];
+    delete unresolvedLinks["Notes/Active.md"];
+    cacheOptions.cacheLinks = [];
+    provider.restampCurrentFileRank("Notes/Active.md", true);
+
+    const john = resolvedWord(provider, "John")!;
+    expect(john.fileTier).toBe(false);
+    expect(john.lastLinkOffset).toBeUndefined();
+    expect(john.fileTierFrequency).toBeUndefined();
+    const ghost = phantomWord(provider, "GhostLink")!;
+    expect(ghost.fileTier).toBe(false);
+    expect(ghost.lastLinkOffset).toBeUndefined();
+    expect(ghost.fileTierFrequency).toBeUndefined();
+  });
+
+  it("demoteStaleStampKeys repairs tier-1 stamps resurrected by a stale annotate pass", () => {
+    const resolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { "Characters/John.md": 1 },
+    };
+    const cacheOptions: {
+      cacheLinks: { link: string; offset: number }[];
+      resolve: (link: string) => string | null;
+    } = {
+      cacheLinks: [{ link: "John", offset: 10 }],
+      resolve: (link) => (link === "John" ? "Characters/John.md" : null),
+    };
+    const app = createCachedApp(resolvedLinks, {}, cacheOptions);
+    const appHelper = createAppHelper();
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(baseOption);
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(true);
+
+    // The annotate pass was built from rankData captured while the link
+    // still existed (now stale).
+    const rankData: LinkRankData = {
+      builtForFilePath: "Notes/Active.md",
+      builtForLimitingFolder: "Notes",
+      currentFileTargets: new Map([["Characters/John.md", 1]]),
+      currentFileUnresolvedNames: new Map(),
+      currentFileTargetOffsets: new Map([["Characters/John.md", 10]]),
+      currentFileUnresolvedNameOffsets: new Map(),
+      targetToSourceFolders: new Map(),
+      unresolvedNameToSourceFolders: new Map(),
+    };
+    const annotation = provider.createAnnotateIterator(
+      "Notes/Active.md",
+      "Notes",
+      rankData,
+      undefined,
+    );
+
+    // The live link is removed; a plain restamp records that in state.
+    delete resolvedLinks["Notes/Active.md"];
+    cacheOptions.cacheLinks = [];
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(false);
+
+    // patchFiles replaces John's word objects with fresh unstamped ones…
+    provider.patchFiles(new Set(["Characters/John.md"]));
+    // …and the in-flight annotate pass stamps them straight from the stale
+    // rankData: tier-1 priority is resurrected (the real repro route).
+    while (!annotation.next().done) {
+      // consume fully
+    }
+    const john = resolvedWord(provider, "John")!;
+    expect(john.fileTier).toBe(true);
+    expect(john.lastLinkOffset).toBe(10);
+    expect(john.fileTierFrequency).toBe(1);
+    expect(john._rankPrecomputed).toBe(true);
+
+    // Done-handler repair: the forced restamp covers only keys of the fresh
+    // snapshot (empty here — John stays true); the missing-keys pass over
+    // the captured rankData finds John absent from the snapshot and demotes.
+    const snap = provider.restampCurrentFileRank("Notes/Active.md", true);
+    const staleTargets = new Set<string>();
+    for (const key of rankData.currentFileTargets.keys()) {
+      if (!snap?.targets.has(key) && !snap?.targetOffsets.has(key)) {
+        staleTargets.add(key);
+      }
+    }
+    for (const key of rankData.currentFileTargetOffsets.keys()) {
+      if (!snap?.targets.has(key) && !snap?.targetOffsets.has(key)) {
+        staleTargets.add(key);
+      }
+    }
+    provider.demoteStaleStampKeys(staleTargets, new Set<string>());
+
+    const demoted = resolvedWord(provider, "John")!;
+    expect(demoted.fileTier).toBe(false);
+    expect(demoted.lastLinkOffset).toBeUndefined();
+    expect(demoted.fileTierFrequency).toBeUndefined();
+  });
 });

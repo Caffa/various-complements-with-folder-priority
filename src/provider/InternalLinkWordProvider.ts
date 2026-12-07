@@ -5,6 +5,7 @@ import {
   computeRankStampDeltas,
   extractCurrentFileLinkRanks,
   type CurrentFileLinkRanks,
+  type RankStampDelta,
 } from "../model/CurrentFileLinkRanks";
 import type { FolderPriorityOption, LinkRankData } from "../model/LinkRank";
 import { computeLinkRank } from "../model/LinkRank";
@@ -521,12 +522,21 @@ export class InternalLinkWordProvider {
    * words are matched by lowercased link text (not by their source path's
    * target-ness, which was the old restampFileTier quirk).
    *
-   * With `force`, the delta ignores the previous snapshot state and covers
-   * every key of the fresh snapshot: use it after the word objects themselves
-   * were replaced (patch/rebuild/annotation pass) — the delta state cannot
-   * know which word objects are new, so a plain delta could restamp nothing.
+   * With `force`, the delta is widened to every key visible in the previous
+   * state ∪ the current snapshot (plain diff ∪ snapshot keys): keys the
+   * snapshot lost are demoted, and keys unchanged-in-both are stamped with
+   * current-snapshot values — needed after word objects themselves were
+   * replaced or resurrected (patch/rebuild/annotation pass), which the delta
+   * state cannot know about.
+   *
+   * Returns the extracted current snapshot (needed by the annotate
+   * done-handler to detect keys its captured rankData may have resurrected),
+   * or undefined when no active path was given.
    */
-  restampCurrentFileRank(activePath: string | null, force = false): void {
+  restampCurrentFileRank(
+    activePath: string | null,
+    force = false,
+  ): CurrentFileLinkRanks | undefined {
     if (!activePath) {
       return;
     }
@@ -539,23 +549,46 @@ export class InternalLinkWordProvider {
       targetOffsets: this.lastTargetOffsets,
       unresolvedNameOffsets: this.lastUnresolvedNameOffsets,
     };
-    const delta = force
-      ? {
-          changedTargetPaths: new Set([
-            ...next.targets.keys(),
-            ...next.targetOffsets.keys(),
-          ]),
-          changedUnresolvedNames: new Set([
-            ...next.unresolvedNames.keys(),
-            ...next.unresolvedNameOffsets.keys(),
-          ]),
-        }
-      : computeRankStampDeltas(prev, next);
+    // The plain diff covers removals (prev-only keys) and real changes. With
+    // `force`, the current snapshot's keys are unioned in on top so fresh /
+    // unstamped word objects and keys unchanged-in-both (whose word objects
+    // may have been replaced or resurrected) are stamped too.
+    const delta = computeRankStampDeltas(prev, next);
+    if (force) {
+      for (const key of next.targets.keys()) {
+        delta.changedTargetPaths.add(key);
+      }
+      for (const key of next.targetOffsets.keys()) {
+        delta.changedTargetPaths.add(key);
+      }
+      for (const key of next.unresolvedNames.keys()) {
+        delta.changedUnresolvedNames.add(key);
+      }
+      for (const key of next.unresolvedNameOffsets.keys()) {
+        delta.changedUnresolvedNames.add(key);
+      }
+    }
 
-    // Resolved words (basename + aliases share createdPath): restamp every
-    // word whose target path gained/lost a link or changed offset. Phantoms
-    // are skipped here — they are stamped by link name below, never by the
-    // target-ness of their source path.
+    this.applyRankStampDelta(delta, next);
+
+    this.fileTierTargets = new Set(next.targets.keys());
+    this.lastTargetOffsets = new Map(next.targetOffsets);
+    this.fileTierUnresolvedNames = new Set(next.unresolvedNames.keys());
+    this.lastUnresolvedNameOffsets = new Map(next.unresolvedNameOffsets);
+    return next;
+  }
+
+  /**
+   * Stamp the words covered by `delta` with `next`'s values. Resolved words
+   * (basename + aliases share createdPath) are found via wordsByPath;
+   * phantom words are matched by lowercased link text, scanned over the
+   * first-letter buckets. Phantoms are skipped in the resolved loop — they
+   * are stamped by link name, never by the target-ness of their source path.
+   */
+  private applyRankStampDelta(
+    delta: RankStampDelta,
+    next: CurrentFileLinkRanks,
+  ): void {
     for (const path of delta.changedTargetPaths) {
       const words = this.wordsByPath.get(path);
       if (!words) continue;
@@ -572,7 +605,6 @@ export class InternalLinkWordProvider {
       }
     }
 
-    // Phantom words: scan first-letter buckets for changed names only.
     if (delta.changedUnresolvedNames.size > 0) {
       for (const key of Object.keys(this.wordsByFirstLetter)) {
         for (const word of this.wordsByFirstLetter[key]) {
@@ -591,11 +623,48 @@ export class InternalLinkWordProvider {
         }
       }
     }
+  }
 
-    this.fileTierTargets = new Set(next.targets.keys());
-    this.lastTargetOffsets = new Map(next.targetOffsets);
-    this.fileTierUnresolvedNames = new Set(next.unresolvedNames.keys());
-    this.lastUnresolvedNameOffsets = new Map(next.unresolvedNameOffsets);
+  /**
+   * Write-side inverse of the stamping loops: demote words whose target/name
+   * keys vanished from the current snapshot — clear fileTier to false and
+   * the position stamps to undefined. Used by the annotate done-handler for
+   * keys a stale captured rankData may have stamped back to true. Never
+   * touches the provider's snapshot state (the caller already saved the
+   * fresh snapshot via restampCurrentFileRank).
+   */
+  demoteStaleStampKeys(
+    targetKeys: ReadonlySet<string>,
+    nameKeys: ReadonlySet<string>,
+  ): void {
+    for (const path of targetKeys) {
+      const words = this.wordsByPath.get(path);
+      if (!words) continue;
+      for (const word of words) {
+        if (word.phantom === true) {
+          continue;
+        }
+        word.fileTier = false;
+        word.lastLinkOffset = undefined;
+        word.fileTierFrequency = undefined;
+      }
+    }
+
+    if (nameKeys.size > 0) {
+      for (const key of Object.keys(this.wordsByFirstLetter)) {
+        for (const word of this.wordsByFirstLetter[key]) {
+          if (word.type !== "internalLink" || word.phantom !== true) {
+            continue;
+          }
+          if (!nameKeys.has(word.value.toLowerCase())) {
+            continue;
+          }
+          word.fileTier = false;
+          word.lastLinkOffset = undefined;
+          word.fileTierFrequency = undefined;
+        }
+      }
+    }
   }
 
   clearWords(): void {
