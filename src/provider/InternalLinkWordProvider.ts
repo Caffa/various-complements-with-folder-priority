@@ -289,6 +289,8 @@ export class InternalLinkWordProvider {
         ilw.fileTier = lr.fileTier;
         ilw.folderProximity = lr.folderProximity;
         ilw.linkRank = lr.rank;
+        ilw.lastLinkOffset = lr.lastLinkOffset;
+        ilw.fileTierFrequency = lr.fileTierFrequency;
         ilw._rankPrecomputed = true;
       }
       yield;

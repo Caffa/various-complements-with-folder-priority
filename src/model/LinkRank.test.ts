@@ -454,3 +454,135 @@ describe("computeLinkRank with folderRankCache", () => {
     expect(result).toStrictEqual({ fileTier: false });
   });
 });
+
+describe("computeLinkRank link position stamps", () => {
+  function buildRankData(overrides: Partial<LinkRankData> = {}): LinkRankData {
+    return {
+      builtForFilePath: "Chapter.md",
+      builtForLimitingFolder: "Novel",
+      currentFileTargets: new Map(),
+      currentFileUnresolvedNames: new Map(),
+      currentFileTargetOffsets: new Map(),
+      currentFileUnresolvedNameOffsets: new Map(),
+      targetToSourceFolders: new Map(),
+      unresolvedNameToSourceFolders: new Map(),
+      ...overrides,
+    };
+  }
+
+  const defaultOption = {
+    enabled: true,
+    currentFilePath: "Chapter.md",
+    limitingFolder: "Novel",
+  } as const;
+
+  it("resolved branch reads target offset and frequency from rankData", () => {
+    const word: InternalLinkWord = {
+      value: "John",
+      type: "internalLink",
+      createdPath: "Characters/John.md",
+    };
+    const rankData = buildRankData({
+      currentFileTargets: new Map([["Characters/John.md", 3]]),
+      currentFileTargetOffsets: new Map([["Characters/John.md", 120]]),
+    });
+
+    const result = computeLinkRank(word, { ...defaultOption, rankData });
+
+    expect(result.lastLinkOffset).toBe(120);
+    expect(result.fileTierFrequency).toBe(3);
+  });
+
+  it("alias word resolves to the same target offset/frequency as the basename word", () => {
+    const basename: InternalLinkWord = {
+      value: "John",
+      type: "internalLink",
+      createdPath: "Characters/John.md",
+    };
+    const alias: InternalLinkWord = {
+      value: "Johnny",
+      type: "internalLink",
+      createdPath: "Characters/John.md",
+      aliasMeta: { origin: "Characters/John.md" },
+    };
+    const rankData = buildRankData({
+      currentFileTargets: new Map([["Characters/John.md", 2]]),
+      currentFileTargetOffsets: new Map([["Characters/John.md", 77]]),
+    });
+
+    const a = computeLinkRank(basename, { ...defaultOption, rankData });
+    const b = computeLinkRank(alias, { ...defaultOption, rankData });
+
+    expect(a.lastLinkOffset).toBe(b.lastLinkOffset);
+    expect(a.fileTierFrequency).toBe(b.fileTierFrequency);
+    expect(a.lastLinkOffset).toBe(77);
+  });
+
+  it("phantom branch reads lowercased name offset and frequency from rankData", () => {
+    const word: InternalLinkWord = {
+      value: "PhantomName",
+      type: "internalLink",
+      createdPath: "Chapter.md",
+      phantom: true,
+    };
+    const rankData = buildRankData({
+      currentFileUnresolvedNames: new Map([["phantomname", 4]]),
+      currentFileUnresolvedNameOffsets: new Map([["phantomname", 300]]),
+    });
+
+    const result = computeLinkRank(word, { ...defaultOption, rankData });
+
+    expect(result.fileTier).toBe(true);
+    expect(result.lastLinkOffset).toBe(300);
+    expect(result.fileTierFrequency).toBe(4);
+  });
+
+  it("passes word stamps through when rankData is missing", () => {
+    const word: InternalLinkWord = {
+      value: "John",
+      type: "internalLink",
+      createdPath: "Characters/John.md",
+      fileTier: true,
+      lastLinkOffset: 42,
+      fileTierFrequency: 2,
+    };
+
+    const result = computeLinkRank(word, {
+      ...defaultOption,
+      rankData: undefined,
+    });
+
+    expect(result).toStrictEqual({
+      fileTier: true,
+      lastLinkOffset: 42,
+      fileTierFrequency: 2,
+    });
+  });
+
+  it("precomputed branch passes word stamps through", () => {
+    const word = {
+      value: "John",
+      type: "internalLink",
+      createdPath: "Characters/John.md",
+      fileTier: true,
+      folderProximity: { level: 0, frequency: 1, score: 1 },
+      linkRank: 1,
+      lastLinkOffset: 55,
+      fileTierFrequency: 6,
+      _rankPrecomputed: true,
+    } as InternalLinkWord;
+
+    const result = computeLinkRank(word, {
+      ...defaultOption,
+      rankData: buildRankData(),
+    });
+
+    expect(result).toStrictEqual({
+      fileTier: true,
+      folderProximity: { level: 0, frequency: 1, score: 1 },
+      rank: 1,
+      lastLinkOffset: 55,
+      fileTierFrequency: 6,
+    });
+  });
+});

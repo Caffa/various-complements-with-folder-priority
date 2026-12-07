@@ -44,6 +44,10 @@ export interface InternalLinkWord extends DefaultWord {
   folderProximity?: FolderProximityScore;
   linkRank?: number;
   _rankPrecomputed?: boolean;
+  /** MAX offset of the current file's link pointing at this word. */
+  lastLinkOffset?: number;
+  /** Link-count of this word's target/name within the current file. */
+  fileTierFrequency?: number;
 }
 export interface FrontMatterWord extends DefaultWord {
   type: "frontMatter";
