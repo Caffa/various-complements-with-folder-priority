@@ -15,18 +15,39 @@ Regenerate an icon with: ./scripts/generate-blueprint-icons.sh --slug <slug> --f
 title: Various Complements with Folder Priority
 one_liner: An Obsidian plugin (fork of Various Complements, IDE-style word completion) extended with folder-priority ranking and a lazy internal-link index.
 status: active
-updated: 2026-11-29
+updated: 2026-12-07
 discord_channel: https://discord.com/channels/1486966847810043924/1518501447124385884
 ---
 
 ## Where it stands
 
-- Fork of Obsidian's Various Complements completing words like an IDE, with folder-priority suggestion ranking, precomputed ranks, a lazy internal-link index (per-file word signatures + idle refresh), and suggestion memory; latest release 11.6.0, with unreleased perf-round commits on top.
-- The `colorizeInternalLinkSuggestions` setting (off by default) colors internal-link suggestion rows via the peer Link Colorer plugin's public API; the user picked "prediction colors" — every internal-link candidate colored, no accent fallback. Alias, folder-qualified, and markdown-link words probe by editor-key text so displayed words that differ from the raw key still predict the right color. A new "Color source" dropdown (`colorizeInternalLinkSuggestionsSource`) supports an A/B render-cost test: `any` (default — LC predicts a color for every unpinned candidate) vs `cachedOnly` (colors only links already pinned this session; unpinned rows keep default styling).
-- Benchmark and optimization round done: typical colorize cost is 0.02–0.6 ms/pass with a healthy peer, and VC now skips stage-3 cache-key inversion when the peer exposes getTargetColorMap, cutting the worst case from 13.1 ms to 0.019 ms/pass (research/performance-measurement-2026-11-29-colorize.md). Link Colorer memoizes its target map behind a revision counter, hardened by a deep-review fix round. In the A/B, `cachedOnly` measures as the cheapest colored mode (§7 of the same doc): 0.018 ms/pass at the 50-word gate sample, flat ~0.35–0.4 µs/word, unaffected by a 10k-entry peer cache — its resolver reads only the memoized target map in place, skipping the exact-probe API and any inversion.
-- Both plugins rebuilt & redeployed; the latest VC build is in all four vaults (Novel-Writing, ZettelPublish, Journal, TestPlugin), hash-verified, pending an Obsidian reload to load it. 722 tests here, 83 in Link Colorer. Caveats: same-size LRU eviction swaps reach peers one bump late (documented), the bench test file has grown to 771 lines (over the 500-line cap, continuing a pre-existing pattern), and the colorize bench mocks the peer, so its absolute numbers are lower bounds for the real Link Colorer. Releases for the perf round still aren't cut (VC unreleased since 11.6.0, LC since 2.1.0).
+- Fork of Obsidian's Various Complements completing words like an IDE, with folder-priority suggestion ranking, a tier-1 rank-stamp layer for the active file's outgoing links, a lazy internal-link index (per-file word signatures + idle refresh), and suggestion memory; latest release 11.6.0, with the rank-stamp work unreleased on top.
+- The tier-1 rank-stamp layer keeps the active file's link targets freshly stamped: synchronous restamp on patch and file switch, a debounced +300 ms freshness restamp while editing, and idle-time annotate passes. A deep-correctness round fixed two stamp-divergence bugs (post-patch restamp seeing an empty delta so replaced word objects stayed unstamped; in-flight annotate passes overwriting fresh stamps with stale captured rankData) via forced restamps whose delta is previous state ∪ current snapshot, a completion re-alignment, and `demoteStaleStampKeys`; 758/758 tests green, analytic + deep-correctness review gates passed.
+- The `colorizeInternalLinkSuggestions` setting (off by default) colors internal-link suggestion rows through the Link Colorer plugin's public API with prediction colors, and a Color-source dropdown (`any` vs `cachedOnly`) supports an A/B render-cost test; costs are measured in research/performance-measurement-2026-11-29-colorize.md (0.02–0.6 ms/pass with a healthy peer, `cachedOnly` cheapest at ~0.018 ms).
+- Both plugins' latest builds are deployed to the four vaults (Novel-Writing, ZettelPublish, Journal, TestPlugin), pending an Obsidian reload; releases still aren't cut (VC unreleased since 11.6.0, LC since 2.1.0). One known low-severity rank-stamp gap remains: aborted annotate passes skip the completion repair, so resurrected stamps survive until the affected file is patched/rebuilt.
+
+## Rank-stamp architecture (tier-1 folder/link ranks)
+
+- Purpose: word objects carry tier-1 rank stamps (`fileTier`, `lastLinkOffset`, `fileTierFrequency`) for targets in the active file's outgoing links; the tier comparator orders those candidates first, strictly by folder level (4cbd473..9f5bc02), with freshness maintained while writing.
+- Restamp writers (no O(vault-size) work on the keystroke path; the debounced refresh is its only editing-time entry point):
+  1. Synchronous restamp on file patch and file switch (6f345e8).
+  2. Debounced +300 ms current-file rank freshness while editing (b79264f, `src/ui/active-file-rank-freshness.ts`).
+  3. The index gate's `patchFiles` callback — forced, because patchFiles replaces word objects with fresh unstamped ones (35adb22).
+  4. `refreshInternalLinkTokens` — forced full restamp (97bf5f8), making the stamp rewrite independent of clearWords' internal delta reset.
+  5. Annotate-pass `runSlice` completion handler — forced restamp for the captured active path (97bf5f8).
+- Delta state: the provider holds the previous per-file snapshot; a plain restamp is a no-op when the measured data didn't change. A forced restamp builds its delta as plain delta ∪ previous state keys ∪ current snapshot keys (force = previous state ∪ current snapshot), so removals demote instead of surviving and fresh objects get stamped. Cost: O(active file's outgoing links) plus one O(index-words) phantom scan, idle time only (35adb22, 1006edf).
+- Completion repair: annotate slices capture rankData once at pass start; a freshness restamp landing mid-pass can be overwritten by later slices with the stale capture. On normal completion the handler runs a forced restamp plus `demoteStaleStampKeys` (new provider method, demotes any keys the stale rankData resurrected). A generation guard aborts slices when the user switches files mid-pass, so the repair only runs for normally completed passes.
+- Open gap (low severity, pre-existing vintage of the stamp layer): aborted (superseded) passes never reach `done`, so the completion repair doesn't run and stamps the stale capture resurrected survive until the affected file is patched/rebuilt. Suggested follow-up: demote the captured rankData keys on the runSlice abort path.
 
 ## Log
+
+### 2026-12-07 — Rank-stamp divergence fixes after deep review
+
+A deep correctness review of the tier-1 rank-stamp layer (commits 385849a..9cfb697) confirmed two bugs that made tier-1 stamps silently diverge: after a background patch, the follow-up restamp ran against an empty delta so freshly replaced word objects stayed unstamped until the next link edit or file switch, and in-flight annotate passes kept overwriting fresh stamps with their stale captured rankData indefinitely. Three fixes landed on main and are pushed — a forced full restamp after word-object replacement (35adb22), a stamp re-alignment when an annotate pass completes plus a new `demoteStaleStampKeys` provider method for keys the stale pass may have resurrected (97bf5f8, 1006edf) — with the forced-restamp delta now built as previous state ∪ current snapshot so removed links demote too. Analytic review passed and deep correctness approved: 758/758 tests, typecheck clean (critiques https://critique.work/v/9f824b43623c14cb5595759d6767923f and https://critique.work/v/d1589a2cab6c767062064390a8e60688; the 1006edf critique may still be pending). One known low-severity gap remains: aborted (superseded) annotate passes skip the completion repair, so resurrected stamps survive until the affected file is patched/rebuilt (pre-existing vintage).
+
+Next: demote the captured rankData keys on the runSlice abort path.
+
+https://discord.com/channels/1486966847810043924/1579376624942714890
 
 ### 2026-11-29 — Colorize performance round: benchmarks and optimization
 
