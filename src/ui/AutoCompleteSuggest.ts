@@ -59,6 +59,10 @@ import {
   isInternalLink,
 } from "../util/strings";
 import { createActiveFileRankFreshness } from "./active-file-rank-freshness";
+import {
+  type AnnotationStampRepairDeps,
+  repairAnnotationStamps,
+} from "./annotation-stamp-repair";
 import { insertWithIsolatedUndoStep } from "./editor-insertion";
 import type { CommandReturnType } from "./popup-commands";
 import * as commands from "./popup-commands";
@@ -73,20 +77,6 @@ function buildLogMessage(message: string, msec: number) {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Keys of `map` that `isLive` reports as absent from the fresh snapshot. */
-function missingKeys<T>(
-  map: Map<string, T> | undefined,
-  isLive: (key: string) => boolean,
-): Set<string> {
-  const stale = new Set<string>();
-  for (const key of map?.keys() ?? []) {
-    if (!isLive(key)) {
-      stale.add(key);
-    }
-  }
-  return stale;
 }
 
 export type IndexedWords = {
@@ -706,6 +696,15 @@ export class AutoCompleteSuggest
   ): void {
     const generation = ++this.folderAnnotationGeneration;
 
+    // Constant per pass: the completion/abort repair for stamps the annotate
+    // slices may have left stale (see annotation-stamp-repair.ts).
+    const repairDeps: AnnotationStampRepairDeps = {
+      provider: this.internalLinkWordProvider,
+      restampActive: () => this.restampCurrentFileRankForActiveFile(),
+      isUnloaded: () => this.unloaded,
+      isEnabled: () => this.settings?.folderPriority?.enabled ?? false,
+    };
+
     // Decouple folder prioritization from typing: defer heavy rank
     // computation (LinkRankIndex scan + FolderRankCache build) to idle.
     // Wave B: consume the annotate iterator in slices budgeted by the rIC
@@ -716,7 +715,18 @@ export class AutoCompleteSuggest
 
     const runSlice = (deadline: any) => {
       if (this.unloaded) return;
-      if (generation !== this.folderAnnotationGeneration) return;
+      if (generation !== this.folderAnnotationGeneration) {
+        // Superseded by a newer pass: no further slice is ever scheduled for
+        // this pass, but the slices already run may have stamped captured
+        // rankData keys back to tier-1 — run the same completion repair as
+        // the done path.
+        repairAnnotationStamps(
+          repairDeps,
+          capturedActivePath,
+          capturedRankData,
+        );
+        return;
+      }
       if (!this.settings?.folderPriority?.enabled) return;
       if ((this.settings.folderPriority?.limitingFolder ?? "") === "") return;
 
@@ -753,48 +763,11 @@ export class AutoCompleteSuggest
           // stamps with the stale data. Re-align every stamp by force —
           // with the captured path: if the user switched files mid-pass
           // the generation guard aborted these slices long before done.
-          if (this.settings?.folderPriority?.enabled && !this.unloaded) {
-            const snap = this.internalLinkWordProvider.restampCurrentFileRank(
-              capturedActivePath,
-              true,
-            );
-            // The forced restamp covers the snapshot's own keys, but the
-            // captured (stale) rankData may also have stamped keys the live
-            // snapshot no longer has — resurrected tier-1 priority nothing
-            // later would repair. Demote every captured key that is absent
-            // from the fresh snapshot.
-            if (snap && capturedRankData) {
-              const hasTargetKey = (key: string) =>
-                snap.targets.has(key) || snap.targetOffsets.has(key);
-              const hasUnresolvedName = (key: string) =>
-                snap.unresolvedNames.has(key) ||
-                snap.unresolvedNameOffsets.has(key);
-              const staleTargets = new Set([
-                ...missingKeys(
-                  capturedRankData.currentFileTargets,
-                  hasTargetKey,
-                ),
-                ...missingKeys(
-                  capturedRankData.currentFileTargetOffsets,
-                  hasTargetKey,
-                ),
-              ]);
-              const staleNames = new Set([
-                ...missingKeys(
-                  capturedRankData.currentFileUnresolvedNames,
-                  hasUnresolvedName,
-                ),
-                ...missingKeys(
-                  capturedRankData.currentFileUnresolvedNameOffsets,
-                  hasUnresolvedName,
-                ),
-              ]);
-              this.internalLinkWordProvider.demoteStaleStampKeys(
-                staleTargets,
-                staleNames,
-              );
-            }
-          }
+          repairAnnotationStamps(
+            repairDeps,
+            capturedActivePath,
+            capturedRankData,
+          );
           break;
         }
         const hasTime =
