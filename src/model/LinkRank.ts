@@ -6,6 +6,8 @@ export type LinkRankData = {
   builtForLimitingFolder: string;
   currentFileTargets: Map<string, number>;
   currentFileUnresolvedNames: Map<string, number>;
+  currentFileTargetOffsets: Map<string, number>;
+  currentFileUnresolvedNameOffsets: Map<string, number>;
   targetToSourceFolders: Map<string, Map<string, number>>;
   unresolvedNameToSourceFolders: Map<
     string /*lowercased link name*/,

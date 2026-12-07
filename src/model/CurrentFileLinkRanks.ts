@@ -27,11 +27,13 @@ export type CurrentFileLinkRanksAppLike = {
   metadataCache?: {
     resolvedLinks?: Record<string, Record<string, number>>;
     unresolvedLinks?: Record<string, Record<string, number>>;
-    getFileCache?: (file: unknown) => FileCacheLike | null | undefined;
-    getFirstLinkpathDest?: (
+    // Method syntax keeps parameter checks bivariant so the real App type
+    // (getFileCache(file: TFile)) stays assignable to this loose shape.
+    getFileCache?(file: unknown): FileCacheLike | null | undefined;
+    getFirstLinkpathDest?(
       linkpath: string,
       sourcePath: string,
-    ) => { path?: string } | null | undefined;
+    ): { path?: string } | null | undefined;
   };
 };
 

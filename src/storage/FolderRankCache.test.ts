@@ -34,6 +34,8 @@ function buildRankData(overrides: Partial<LinkRankData> = {}): LinkRankData {
     builtForLimitingFolder: "Novel",
     currentFileTargets: new Map(),
     currentFileUnresolvedNames: new Map(),
+    currentFileTargetOffsets: new Map(),
+    currentFileUnresolvedNameOffsets: new Map(),
     targetToSourceFolders: new Map(),
     unresolvedNameToSourceFolders: new Map(),
     ...overrides,

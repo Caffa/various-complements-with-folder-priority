@@ -1,4 +1,5 @@
 import type { App } from "obsidian";
+import { extractCurrentFileLinkRanks } from "../model/CurrentFileLinkRanks";
 import type { LinkRankData } from "../model/LinkRank";
 
 export class LinkRankIndex {
@@ -16,6 +17,8 @@ export class LinkRankIndex {
     builtForFilePath: string | null;
     currentFileTargets: Map<string, number>;
     currentFileUnresolvedNames: Map<string, number>;
+    currentFileTargetOffsets: Map<string, number>;
+    currentFileUnresolvedNameOffsets: Map<string, number>;
     version: number;
   };
   private versionEpoch = 0;
@@ -81,6 +84,9 @@ export class LinkRankIndex {
       builtForLimitingFolder: limitingFolder,
       currentFileTargets: filePart.currentFileTargets,
       currentFileUnresolvedNames: filePart.currentFileUnresolvedNames,
+      currentFileTargetOffsets: filePart.currentFileTargetOffsets,
+      currentFileUnresolvedNameOffsets:
+        filePart.currentFileUnresolvedNameOffsets,
       targetToSourceFolders: global.targetToSourceFolders,
       unresolvedNameToSourceFolders: global.unresolvedNameToSourceFolders,
     };
@@ -100,6 +106,15 @@ export class LinkRankIndex {
     this.staleSources.clear();
     this.staleSourceSnapshots.clear();
     this.lastReturned = undefined;
+  }
+
+  /**
+   * Force the next getRankData to rebuild the current-file part (counts +
+   * link positions). Cheap intent-record only; the rebuild happens lazily on
+   * the next rank-data read.
+   */
+  markFilePartDirty(): void {
+    this.filePartDirty = true;
   }
 
   markSourceStale(path: string): void {
@@ -457,30 +472,17 @@ export class LinkRankIndex {
   }
 
   private rebuildFilePart(currentFilePath: string | null): void {
-    const resolvedLinks = this.app.metadataCache.resolvedLinks;
-    const unresolvedLinks = this.app.metadataCache.unresolvedLinks;
-
-    const currentFileTargets = new Map<string, number>();
-    const currentFileUnresolvedNames = new Map<string, number>();
-    if (currentFilePath !== null) {
-      const targets = resolvedLinks[currentFilePath];
-      if (targets !== undefined) {
-        for (const [target, count] of Object.entries(targets)) {
-          currentFileTargets.set(target, count);
-        }
-      }
-      const unresolved = unresolvedLinks[currentFilePath];
-      if (unresolved !== undefined) {
-        for (const [name, count] of Object.entries(unresolved)) {
-          currentFileUnresolvedNames.set(name.toLowerCase(), count);
-        }
-      }
-    }
+    // Delegated map building: counts from resolvedLinks/unresolvedLinks plus
+    // MAX link positions from the file cache (empty offset maps when the app
+    // mock has no getFileCache / getAbstractFileByPath).
+    const snapshot = extractCurrentFileLinkRanks(this.app, currentFilePath);
 
     this.filePart = {
       builtForFilePath: currentFilePath,
-      currentFileTargets,
-      currentFileUnresolvedNames,
+      currentFileTargets: snapshot.targets,
+      currentFileUnresolvedNames: snapshot.unresolvedNames,
+      currentFileTargetOffsets: snapshot.targetOffsets,
+      currentFileUnresolvedNameOffsets: snapshot.unresolvedNameOffsets,
       version: (this.filePart?.version ?? 0) + 1,
     };
     this.filePartDirty = false;

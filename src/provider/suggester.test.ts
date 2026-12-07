@@ -2276,6 +2276,8 @@ describe("folder priority ranking", () => {
       builtForLimitingFolder: limitingFolder,
       currentFileTargets: new Map(currentFileTargets),
       currentFileUnresolvedNames: new Map(unresolvedNames),
+      currentFileTargetOffsets: new Map(),
+      currentFileUnresolvedNameOffsets: new Map(),
       targetToSourceFolders: new Map(
         targetToSourceFolders.map(([target, folders]) => [
           target,
@@ -2693,6 +2695,8 @@ describe("alias priority", () => {
       builtForLimitingFolder: "Novel",
       currentFileTargets: new Map(),
       currentFileUnresolvedNames: new Map(),
+      currentFileTargetOffsets: new Map(),
+      currentFileUnresolvedNameOffsets: new Map(),
       targetToSourceFolders: new Map([
         ["Characters/John.md", new Map([["Novel/A", 1]])],
         ["Novel/B/Jobb.md", new Map([["Novel/B", 1]])],

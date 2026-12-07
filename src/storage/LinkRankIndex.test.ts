@@ -495,3 +495,97 @@ describe("F1 delta-aware version", () => {
     expect(index.currentVersion).toBeGreaterThan(before);
   });
 });
+
+describe("current-file link positions", () => {
+  function createAppWithCache(
+    resolvedLinks: Record<string, Record<string, number>> = {},
+    unresolvedLinks: Record<string, Record<string, number>> = {},
+    cacheLinks: {
+      link: string;
+      offset: number;
+    }[] = [],
+    resolve: (link: string) => string | null = () => null,
+  ): App {
+    return {
+      vault: {
+        getAbstractFileByPath: (p: string) =>
+          p === "Novel/A/Chapter 1.md" ? { path: p } : null,
+      },
+      metadataCache: {
+        resolvedLinks,
+        unresolvedLinks,
+        getFileCache: () => ({
+          links: cacheLinks.map((l) => ({
+            link: l.link,
+            position: { start: { offset: l.offset } },
+          })),
+        }),
+        getFirstLinkpathDest: (link: string) => {
+          const path = resolve(link);
+          return path ? { path } : null;
+        },
+      },
+    } as unknown as App;
+  }
+
+  it("populates offset maps with max offsets, bucketing resolved vs unresolved", () => {
+    const app = createAppWithCache(
+      { "Novel/A/Chapter 1.md": { "Characters/John.md": 2 } },
+      { "Novel/A/Chapter 1.md": { Ghost: 1 } },
+      [
+        { link: "John", offset: 10 },
+        { link: "John", offset: 40 },
+        { link: "John", offset: 25 },
+        { link: "Ghost", offset: 70 },
+        { link: "Ghost", offset: 30 },
+      ],
+      (link) => (link === "John" ? "Characters/John.md" : null),
+    );
+    const index = new LinkRankIndex(app);
+
+    const data = index.getRankData("Novel/A/Chapter 1.md", "Novel");
+
+    expect(data.currentFileTargetOffsets).toStrictEqual(
+      new Map([["Characters/John.md", 40]]),
+    );
+    expect(data.currentFileUnresolvedNameOffsets).toStrictEqual(
+      new Map([["ghost", 70]]),
+    );
+  });
+
+  it("yields empty offset maps for an app mock without getFileCache", () => {
+    const app = createApp(
+      { "Novel/A/Chapter 1.md": { "Characters/John.md": 3 } },
+      { "Novel/A/Chapter 1.md": { Phantom: 2 } },
+    );
+    const index = new LinkRankIndex(app);
+
+    const data = index.getRankData("Novel/A/Chapter 1.md", "");
+
+    expect(data.currentFileTargets.get("Characters/John.md")).toBe(3);
+    expect(data.currentFileUnresolvedNames.get("phantom")).toBe(2);
+    expect(data.currentFileTargetOffsets.size).toBe(0);
+    expect(data.currentFileUnresolvedNameOffsets.size).toBe(0);
+  });
+
+  it("markFilePartDirty forces a rebuild with fresh offsets", () => {
+    const cacheLinks = [{ link: "John", offset: 10 }];
+    const app = createAppWithCache(
+      { "Novel/A/Chapter 1.md": { "Characters/John.md": 1 } },
+      {},
+      cacheLinks,
+      () => "Characters/John.md",
+    );
+    const index = new LinkRankIndex(app);
+
+    const first = index.getRankData("Novel/A/Chapter 1.md", "Novel");
+    expect(first.currentFileTargetOffsets.get("Characters/John.md")).toBe(10);
+
+    cacheLinks.splice(0, cacheLinks.length, { link: "John", offset: 90 });
+    index.markFilePartDirty();
+    const second = index.getRankData("Novel/A/Chapter 1.md", "Novel");
+
+    expect(second).not.toBe(first);
+    expect(second.currentFileTargetOffsets.get("Characters/John.md")).toBe(90);
+  });
+});
