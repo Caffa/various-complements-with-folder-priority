@@ -105,5 +105,107 @@ export function scenarios(fixture = createFixture()): Scenario[] {
     }
   }
 
+  // Tier-mixed comparator scenario: 50 internalLink candidates whose rank
+  // stamps are set, with mixed folder levels/scores and mixed link offsets.
+  // 10 are tier-1 (linked from the current file, varying lastLinkOffset and
+  // frequency); 40 are non-tier-1 with folder-proximity entries whose scores
+  // are deliberately anti-correlated with levels (high score at high level)
+  // so the level-vs-score ordering decision is exercised on every comparison.
+  // The fixture is hand-built (no LinkRankIndex) so the identical file can be
+  // dropped into an older checkout for before/after comparator comparison.
+  const TIER_MIXED_N = 50;
+  const TIER_MIXED_TIER1 = 10;
+  const tierMixedWords: any[] = [];
+  const tierMixedTargets = new Map<string, number>();
+  const tierMixedTargetOffsets = new Map<string, number>();
+  const tierMixedUnresolved = new Map<string, number>();
+  const tierMixedUnresolvedOffsets = new Map<string, number>();
+  const tierMixedResolvedScores = new Map<
+    string,
+    { level: number; frequency: number; score: number; rank?: number }
+  >();
+  const tierMixedFolders = new Map<string, Map<string, number>>();
+  for (let i = 0; i < TIER_MIXED_N; i++) {
+    const value = `Char ${i}`;
+    const path = `Novel/A/Char ${i}.md`;
+    tierMixedWords.push({
+      value,
+      type: "internalLink",
+      createdPath: path,
+    });
+    tierMixedFolders.set(path, new Map([["Novel/A", 1]]));
+    if (i < TIER_MIXED_TIER1) {
+      // tier-1: later offsets and higher frequencies for lower indices so the
+      // offset ordering actually reorders the input order.
+      tierMixedTargets.set(path, 1 + (TIER_MIXED_TIER1 - i));
+      tierMixedTargetOffsets.set(path, (TIER_MIXED_TIER1 - i) * 100);
+    } else {
+      // non-tier-1: level = (i - TIER_MIXED_TIER1) % 4; score anti-correlated
+      // with level (level 3 carries the highest score).
+      const level = (i - TIER_MIXED_TIER1) % 4;
+      tierMixedResolvedScores.set(path, {
+        level,
+        frequency: 1 + level,
+        score: 100 - level * 10,
+        rank: level,
+      });
+    }
+  }
+  tierMixedUnresolved.set("ghost char", 2);
+  tierMixedUnresolvedOffsets.set("ghost char", 42);
+  const tierMixedRankData = {
+    builtForFilePath: CURRENT_FILE_PATH,
+    builtForLimitingFolder: LIMITING_FOLDER,
+    currentFileTargets: tierMixedTargets,
+    currentFileUnresolvedNames: tierMixedUnresolved,
+    currentFileTargetOffsets: tierMixedTargetOffsets,
+    currentFileUnresolvedNameOffsets: tierMixedUnresolvedOffsets,
+    targetToSourceFolders: tierMixedFolders,
+    unresolvedNameToSourceFolders: new Map(),
+  };
+  const tierMixedIndexedWords = {
+    currentFile: {},
+    currentVault: {},
+    customDictionary: {},
+    internalLink: { c: tierMixedWords },
+    frontMatter: {},
+  };
+  const tierMixedOption = {
+    folderPriority: {
+      enabled: true,
+      currentFilePath: CURRENT_FILE_PATH,
+      limitingFolder: LIMITING_FOLDER,
+      rankData: tierMixedRankData,
+      folderRankCache: {
+        getList: () => ({
+          folder: "Novel/A",
+          builtForLimitingFolder: LIMITING_FOLDER,
+          globalVersion: 1,
+          resolvedScores: tierMixedResolvedScores,
+          unresolvedScores: new Map([
+            ["ghost char", { level: 0, frequency: 2, score: 2, rank: 0 }],
+          ]),
+        }),
+      },
+    },
+  };
+  out.push({
+    name: `suggest-keystroke char (fp on, tier-mixed ${TIER_MIXED_N})`,
+    run: () => {
+      const t = performance.now();
+      suggestWords(
+        tierMixedIndexedWords as any,
+        "char",
+        5,
+        tierMixedOption as any,
+      );
+      return {
+        ms: performance.now() - t,
+        candidates: TIER_MIXED_N,
+        pool: TIER_MIXED_N,
+      };
+    },
+  });
+
   return out;
 }
