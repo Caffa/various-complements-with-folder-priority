@@ -161,6 +161,54 @@ function compareFolderRankStage(
   return d === 0 ? 0 : d > 0 ? 1 : -1;
 }
 
+// Link-tier stage shared by both match chains. Stamp-driven: memoized
+// LinkRanks only (O(1) per comparison), never live rankData. Folder LEVEL is
+// strict — score only orders within the same level.
+function compareLinkTierStage(
+  aWord: Word,
+  bWord: Word,
+  linkRankOption: FolderPriorityOption,
+  linkRanks: Map<Word, LinkRank>,
+): number {
+  if (!linkRankOption.enabled) {
+    return 0;
+  }
+  if (aWord.type !== "internalLink" || bWord.type !== "internalLink") {
+    return 0;
+  }
+
+  const aRank = getOrComputeLinkRank(aWord, linkRankOption, linkRanks);
+  const bRank = getOrComputeLinkRank(bWord, linkRankOption, linkRanks);
+  if (aRank === undefined || bRank === undefined) {
+    return 0;
+  }
+
+  if (aRank.fileTier !== bRank.fileTier) {
+    return aRank.fileTier ? -1 : 1;
+  }
+
+  if (aRank.fileTier) {
+    // Both tier-1: most recently linked first, then most-linked.
+    const aOffset = aRank.lastLinkOffset ?? -1;
+    const bOffset = bRank.lastLinkOffset ?? -1;
+    if (aOffset !== bOffset) return bOffset - aOffset;
+    const aFreq = aRank.fileTierFrequency ?? 0;
+    const bFreq = bRank.fileTierFrequency ?? 0;
+    if (aFreq !== bFreq) return bFreq - aFreq;
+    return 0;
+  }
+
+  // Both non-tier-1: level strictly first, score within a level. Folder
+  // rank numbers are tiebreak-only from here on.
+  const aLevel = aRank.folderProximity?.level ?? 999;
+  const bLevel = bRank.folderProximity?.level ?? 999;
+  if (aLevel !== bLevel) return aLevel - bLevel;
+  const aScore = aRank.folderProximity?.score ?? -1;
+  const bScore = bRank.folderProximity?.score ?? -1;
+  if (aScore !== bScore) return bScore - aScore;
+  return 0;
+}
+
 function materializeWord(lite: JudgementLite, query: string): Word {
   const hit = lite.hit!;
   if (lite.fuzzy === undefined) {
@@ -548,38 +596,6 @@ export function suggestWords(
       linkRankOption.rankData,
     );
   }
-  const compareLinkTier = (aWord: Word, bWord: Word): number => {
-    if (!linkRankOption.enabled) {
-      return 0;
-    }
-    if (aWord.type !== "internalLink" || bWord.type !== "internalLink") {
-      return 0;
-    }
-
-    const aRank = getOrComputeLinkRank(aWord, linkRankOption, linkRanks);
-    const bRank = getOrComputeLinkRank(bWord, linkRankOption, linkRanks);
-    if (aRank === undefined || bRank === undefined) {
-      return 0;
-    }
-
-    if (aRank.fileTier !== bRank.fileTier) {
-      return aRank.fileTier ? -1 : 1;
-    }
-
-    const aScore = aRank.folderProximity?.score ?? -1;
-    const bScore = bRank.folderProximity?.score ?? -1;
-    if (aScore !== bScore) {
-      return bScore - aScore;
-    }
-
-    const aLevel = aRank.folderProximity?.level ?? 999;
-    const bLevel = bRank.folderProximity?.level ?? 999;
-    if (aLevel !== bLevel) {
-      return aLevel - bLevel;
-    }
-
-    return 0;
-  };
 
   const candidate = selectTopK(filteredJudgement, maxNum, (a, b) => {
     const aWord = a.word;
@@ -594,7 +610,12 @@ export function suggestWords(
       return bWord.type === "frontMatter" ? 1 : -1;
     }
 
-    const linkTierResult = compareLinkTier(aWord, bWord);
+    const linkTierResult = compareLinkTierStage(
+      aWord,
+      bWord,
+      linkRankOption,
+      linkRanks,
+    );
     if (linkTierResult !== 0) {
       return linkTierResult;
     }
@@ -631,7 +652,7 @@ export function suggestWords(
       }
     }
 
-    // keep in sync with the other chain (folder-rank stage)
+    // folder-rank stage: tiebreak-only after the level-first link tier stage
     const folderRankResult = compareFolderRankStage(
       aWord,
       bWord,
@@ -979,38 +1000,6 @@ export function suggestWordsByPartialMatch(
       linkRankOption.rankData,
     );
   }
-  const compareLinkTier = (aWord: Word, bWord: Word): number => {
-    if (!linkRankOption.enabled) {
-      return 0;
-    }
-    if (aWord.type !== "internalLink" || bWord.type !== "internalLink") {
-      return 0;
-    }
-
-    const aRank = getOrComputeLinkRank(aWord, linkRankOption, linkRanks);
-    const bRank = getOrComputeLinkRank(bWord, linkRankOption, linkRanks);
-    if (aRank === undefined || bRank === undefined) {
-      return 0;
-    }
-
-    if (aRank.fileTier !== bRank.fileTier) {
-      return aRank.fileTier ? -1 : 1;
-    }
-
-    const aScore = aRank.folderProximity?.score ?? -1;
-    const bScore = bRank.folderProximity?.score ?? -1;
-    if (aScore !== bScore) {
-      return bScore - aScore;
-    }
-
-    const aLevel = aRank.folderProximity?.level ?? 999;
-    const bLevel = bRank.folderProximity?.level ?? 999;
-    if (aLevel !== bLevel) {
-      return aLevel - bLevel;
-    }
-
-    return 0;
-  };
 
   const candidate = selectTopK(filteredJudgement, maxNum, (a, b) => {
     const aWord = a.word;
@@ -1025,7 +1014,12 @@ export function suggestWordsByPartialMatch(
       return bWord.type === "frontMatter" ? 1 : -1;
     }
 
-    const linkTierResult = compareLinkTier(aWord, bWord);
+    const linkTierResult = compareLinkTierStage(
+      aWord,
+      bWord,
+      linkRankOption,
+      linkRanks,
+    );
     if (linkTierResult !== 0) {
       return linkTierResult;
     }
@@ -1066,7 +1060,7 @@ export function suggestWordsByPartialMatch(
       return b.startsQuery ? 1 : -1;
     }
 
-    // keep in sync with the other chain (folder-rank stage)
+    // folder-rank stage: tiebreak-only after the level-first link tier stage
     const folderRankResult = compareFolderRankStage(
       aWord,
       bWord,

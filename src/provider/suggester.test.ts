@@ -2552,6 +2552,171 @@ describe("folder priority ranking", () => {
       withoutOption.map((x) => x.value),
     );
   });
+
+  test("strict level beats cross-level score in prefix mode", () => {
+    const indexedWords = createIndexedWords();
+    const actual = suggestWords(indexedWords, "j", 10, {
+      folderPriority: {
+        enabled: true,
+        currentFilePath,
+        limitingFolder,
+        rankData: createRankData(
+          [],
+          [
+            ["Novel/A/Johnny.md", [["Novel/A", 1]]],
+            ["Novel/B/Job.md", [["Novel/B", 1]]],
+          ],
+        ),
+        folderRankCache: {
+          getList: () => ({
+            folder: "Novel/A",
+            builtForLimitingFolder: limitingFolder,
+            globalVersion: 1,
+            resolvedScores: new Map([
+              ["Novel/A/Johnny.md", { level: 0, frequency: 1, score: 1 }],
+              ["Novel/B/Job.md", { level: 3, frequency: 50, score: 900 }],
+            ]),
+            unresolvedScores: new Map(),
+          }),
+        },
+      },
+    });
+
+    expect(actual.map((x) => x.value)).toStrictEqual(["Johnny", "Job", "John"]);
+  });
+
+  test("strict level beats cross-level score in partial mode", () => {
+    const indexedWords = createIndexedWords();
+    const actual = suggestWordsByPartialMatch(indexedWords, "jo", 10, {
+      folderPriority: {
+        enabled: true,
+        currentFilePath,
+        limitingFolder,
+        rankData: createRankData(
+          [],
+          [
+            ["Novel/A/Johnny.md", [["Novel/A", 1]]],
+            ["Novel/B/Job.md", [["Novel/B", 1]]],
+          ],
+        ),
+        folderRankCache: {
+          getList: () => ({
+            folder: "Novel/A",
+            builtForLimitingFolder: limitingFolder,
+            globalVersion: 1,
+            resolvedScores: new Map([
+              ["Novel/A/Johnny.md", { level: 0, frequency: 1, score: 1 }],
+              ["Novel/B/Job.md", { level: 3, frequency: 50, score: 900 }],
+            ]),
+            unresolvedScores: new Map(),
+          }),
+        },
+      },
+    });
+
+    expect(actual.map((x) => x.value)).toStrictEqual(["Johnny", "Job", "John"]);
+  });
+
+  test("tier-1 words order by last link offset, later first", () => {
+    const indexedWords = createIndexedWords();
+    const rankData = {
+      ...createRankData(
+        [
+          ["Novel/A/Johnny.md", 1],
+          ["Novel/B/Job.md", 1],
+          ["Characters/John.md", 1],
+        ],
+        [],
+      ),
+      currentFileTargetOffsets: new Map<string, number>([
+        ["Novel/A/Johnny.md", 10],
+        ["Novel/B/Job.md", 100],
+        ["Characters/John.md", 50],
+      ]),
+    };
+
+    const prefix = suggestWords(indexedWords, "j", 10, {
+      folderPriority: {
+        enabled: true,
+        currentFilePath,
+        limitingFolder,
+        rankData,
+      },
+    });
+    const partial = suggestWordsByPartialMatch(indexedWords, "jo", 10, {
+      folderPriority: {
+        enabled: true,
+        currentFilePath,
+        limitingFolder,
+        rankData,
+      },
+    });
+
+    const expected = ["Job", "John", "Johnny"];
+    expect(prefix.map((x) => x.value)).toStrictEqual(expected);
+    expect(partial.map((x) => x.value)).toStrictEqual(expected);
+  });
+
+  test("tier-1 words with missing offsets tie and fall through to history", () => {
+    const indexedWords = createIndexedWords();
+    const history = new SelectionHistoryStorage(
+      {
+        John: {
+          John: {
+            internalLink: { count: 5, lastUpdated: Date.now() },
+          },
+        },
+      },
+      30,
+      1000,
+    );
+    const rankData = createRankData(
+      [
+        ["Novel/A/Johnny.md", 1],
+        ["Novel/B/Job.md", 1],
+        ["Characters/John.md", 1],
+      ],
+      [],
+    );
+
+    const actual = suggestWords(indexedWords, "j", 10, {
+      selectionHistoryStorage: history,
+      folderPriority: {
+        enabled: true,
+        currentFilePath,
+        limitingFolder,
+        rankData,
+      },
+    });
+
+    expect(actual.map((x) => x.value)).toStrictEqual(["John", "Job", "Johnny"]);
+  });
+
+  test("prefix and partial chains produce the same order for the same fixture", () => {
+    const indexedWords = createIndexedWords();
+    const rankData = createRankData(
+      [["Novel/A/Johnny.md", 1]],
+      [
+        ["Novel/A/Johnny.md", [["Novel/A", 1]]],
+        ["Novel/B/Job.md", [["Resources/Other", 1]]],
+      ],
+    );
+    const option = {
+      folderPriority: {
+        enabled: true,
+        currentFilePath,
+        limitingFolder,
+        rankData,
+      },
+    };
+
+    const prefix = suggestWords(indexedWords, "j", 10, option);
+    const partial = suggestWordsByPartialMatch(indexedWords, "j", 10, option);
+
+    expect(partial.map((x) => x.value)).toStrictEqual(
+      prefix.map((x) => x.value),
+    );
+  });
 });
 
 describe("alias priority", () => {
