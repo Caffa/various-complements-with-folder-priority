@@ -248,7 +248,7 @@ describe("InternalLinkIndexGate integration with provider shim", () => {
         refreshFull,
         patchFiles: (paths) => {
           provider.patchFiles(paths);
-          provider.restampFileTier(null);
+          provider.restampCurrentFileRank(null);
         },
         isIgnoredBasename: () => false,
       },

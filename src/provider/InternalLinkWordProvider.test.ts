@@ -631,3 +631,160 @@ describe("InternalLinkWordProvider", () => {
     expect(provider.wordCount).toBe(1);
   });
 });
+
+describe("restampCurrentFileRank", () => {
+  function createCachedApp(
+    resolvedLinks: Record<string, Record<string, number>>,
+    unresolvedLinks: Record<string, Record<string, number>>,
+    options: {
+      cacheLinks?: { link: string; offset: number }[];
+      resolve?: (link: string) => string | null;
+    } = {},
+  ): App {
+    const files = [
+      createFile("Notes/Active.md", "Active"),
+      createFile("Characters/John.md", "John"),
+    ];
+    return {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (p: string) =>
+          files.find((f) => f.path === p) ?? null,
+      },
+      metadataCache: {
+        resolvedLinks,
+        unresolvedLinks,
+        getFileCache: () =>
+          options.cacheLinks
+            ? {
+                links: options.cacheLinks.map((l) => ({
+                  link: l.link,
+                  position: { start: { offset: l.offset } },
+                })),
+              }
+            : undefined,
+        getFirstLinkpathDest: (link: string) => {
+          const path = options.resolve?.(link);
+          return path ? { path } : null;
+        },
+      },
+    } as unknown as App;
+  }
+
+  function phantomWord(
+    provider: InternalLinkWordProvider,
+    value: string,
+  ): InternalLinkWord | undefined {
+    return allWords(provider).find(
+      (w: any) => w.phantom === true && w.value === value,
+    ) as InternalLinkWord | undefined;
+  }
+
+  function resolvedWord(
+    provider: InternalLinkWordProvider,
+    value: string,
+  ): InternalLinkWord | undefined {
+    return allWords(provider).find(
+      (w: any) => w.phantom === undefined && w.value === value,
+    ) as InternalLinkWord | undefined;
+  }
+
+  const cachedBaseOption = {
+    ...baseOption,
+    wordAsInternalLinkAlias: true,
+  };
+
+  it("stamps a phantom by its link value after the link is registered unresolved", () => {
+    const resolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { "Characters/John.md": 1 },
+    };
+    const unresolvedLinks: Record<string, Record<string, number>> = {};
+    const app = createCachedApp(resolvedLinks, unresolvedLinks);
+    const appHelper = createAppHelper({
+      searchPhantomLinks: () => [
+        { path: "Notes/Active.md", link: "GhostLink" },
+      ],
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(cachedBaseOption);
+
+    provider.restampCurrentFileRank("Notes/Active.md");
+
+    const john = resolvedWord(provider, "John");
+    expect(john?.fileTier).toBe(true);
+    const ghost = phantomWord(provider, "GhostLink");
+    // Delta-driven: names absent from the snapshot are never touched, so the
+    // phantom stays unstamped until its name enters the unresolved set.
+    expect(ghost?.fileTier).toBeUndefined();
+
+    // Typing "[[GhostLink]]" registers it in unresolvedLinks.
+    unresolvedLinks["Notes/Active.md"] = { GhostLink: 1 };
+    provider.restampCurrentFileRank("Notes/Active.md");
+
+    expect(phantomWord(provider, "GhostLink")?.fileTier).toBe(true);
+    expect(phantomWord(provider, "GhostLink")?.fileTierFrequency).toBe(1);
+    // The resolved word keeps its tier (its name never changed).
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(true);
+  });
+
+  it("demotes tier when the link is deleted", () => {
+    const resolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { "Characters/John.md": 1 },
+    };
+    const unresolvedLinks: Record<string, Record<string, number>> = {
+      "Notes/Active.md": { GhostLink: 1 },
+    };
+    const app = createCachedApp(resolvedLinks, unresolvedLinks);
+    const appHelper = createAppHelper({
+      searchPhantomLinks: () => [
+        { path: "Notes/Active.md", link: "GhostLink" },
+      ],
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(cachedBaseOption);
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(phantomWord(provider, "GhostLink")?.fileTier).toBe(true);
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(true);
+
+    // Delete both links.
+    delete resolvedLinks["Notes/Active.md"];
+    delete unresolvedLinks["Notes/Active.md"];
+    provider.restampCurrentFileRank("Notes/Active.md");
+
+    expect(phantomWord(provider, "GhostLink")?.fileTier).toBe(false);
+    expect(resolvedWord(provider, "John")?.fileTier).toBe(false);
+  });
+
+  it("stamps lastLinkOffset and fileTierFrequency from the file cache", () => {
+    const app = createCachedApp(
+      { "Notes/Active.md": { "Characters/John.md": 2 } },
+      {},
+      {
+        cacheLinks: [
+          { link: "John", offset: 40 },
+          { link: "John", offset: 90 },
+        ],
+        resolve: (link) => (link === "John" ? "Characters/John.md" : null),
+      },
+    );
+    const appHelper = createAppHelper({
+      getAliases: () => ["Johnny"],
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(cachedBaseOption);
+
+    provider.restampCurrentFileRank("Notes/Active.md");
+
+    const john = resolvedWord(provider, "John");
+    expect(john?.fileTier).toBe(true);
+    expect(john?.lastLinkOffset).toBe(90);
+    expect(john?.fileTierFrequency).toBe(2);
+    // The alias for the same target carries the same stamps.
+    const alias = allWords(provider).find(
+      (w: any) => (w as any).aliasMeta?.origin === "Characters/John.md",
+    ) as InternalLinkWord | undefined;
+    expect(alias?.value).toBe("Johnny");
+    expect(alias?.lastLinkOffset).toBe(90);
+    expect(alias?.fileTierFrequency).toBe(2);
+  });
+});

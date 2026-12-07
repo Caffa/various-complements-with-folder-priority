@@ -293,18 +293,9 @@ export class AutoCompleteSuggest
         refreshFull: () => ins.refreshInternalLinkTokens(),
         patchFiles: (paths) => {
           ins.internalLinkWordProvider.patchFiles(paths);
-          // Default mode only: targeted fileTier restamp for the active file's
-          // resolved links (words-based, O(active file links)). Limited-folder
-          // mode relies on annotate pass scheduled elsewhere.
-          const limitingFolder =
-            ins.settings.folderPriority?.limitingFolder ?? "";
-          const folderPriorityEnabled =
-            ins.settings.folderPriority?.enabled ?? false;
-          if (!(folderPriorityEnabled && limitingFolder !== "")) {
-            ins.internalLinkWordProvider.restampFileTier(
-              ins.appHelper.getActiveFile()?.path ?? null,
-            );
-          }
+          // Both modes: patch runs idle, and the sync restamp keeps tier-1
+          // correctness immediately after targeted index updates.
+          ins.restampCurrentFileRankForActiveFile();
         },
         isIgnoredBasename: (path) => {
           const basename = path.split("/").pop() ?? "";
@@ -376,11 +367,9 @@ export class AutoCompleteSuggest
         if (ins.unloaded) return;
         const limitingFolder =
           ins.settings.folderPriority?.limitingFolder ?? "";
-        if (limitingFolder === "") {
-          ins.internalLinkWordProvider.restampFileTier(
-            ins.appHelper.getActiveFile()?.path ?? null,
-          );
-        } else {
+        // Sync tier-1 correctness on file switch, before annotate completes.
+        ins.restampCurrentFileRankForActiveFile();
+        if (limitingFolder !== "") {
           ins.internalLinkGate?.requestAnnotationRefresh();
         }
         ins.updateFrontMatterToken();
@@ -1265,6 +1254,20 @@ export class AutoCompleteSuggest
     }
   }
 
+  /**
+   * Sync restamp of the active file's link rank stamps, gated on the folder
+   * priority setting: with folder priority disabled the stamps are unused by
+   * the comparator, so words must not be mutated.
+   */
+  restampCurrentFileRankForActiveFile(): void {
+    if (!(this.settings.folderPriority?.enabled ?? false)) {
+      return;
+    }
+    this.internalLinkWordProvider.restampCurrentFileRank(
+      this.appHelper.getActiveFile()?.path ?? null,
+    );
+  }
+
   refreshInternalLinkTokens(): void {
     const start = performance.now();
     this.statusBar.setInternalLinkIndexing();
@@ -1305,18 +1308,9 @@ export class AutoCompleteSuggest
     });
 
     // Annotate scheduling is delegated to the gate (patch/restructure paths
-    // only). The Tier-1 full rebuild keeps a cheap default-mode fileTier
-    // restamp for transient words without triggering an O(vault) annotate pass.
-    if (
-      !(
-        this.settings.folderPriority?.enabled &&
-        (this.settings.folderPriority.limitingFolder ?? "") !== ""
-      )
-    ) {
-      this.internalLinkWordProvider.restampFileTier(
-        this.appHelper.getActiveFile()?.path ?? null,
-      );
-    }
+    // only). The Tier-1 full rebuild keeps a cheap current-file rank restamp
+    // for transient words without triggering an O(vault) annotate pass.
+    this.restampCurrentFileRankForActiveFile();
 
     this.statusBar.setInternalLinkIndexed(
       this.internalLinkWordProvider.wordCount,

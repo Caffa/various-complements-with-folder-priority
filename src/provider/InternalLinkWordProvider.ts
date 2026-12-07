@@ -1,6 +1,11 @@
 import type { App, TFile } from "obsidian";
 import { hasSameElement } from "../../src/util/collection-helper";
 import type { AppHelper } from "../app-helper";
+import {
+  computeRankStampDeltas,
+  extractCurrentFileLinkRanks,
+  type CurrentFileLinkRanks,
+} from "../model/CurrentFileLinkRanks";
 import type { FolderPriorityOption, LinkRankData } from "../model/LinkRank";
 import { computeLinkRank } from "../model/LinkRank";
 import type { InternalLinkWord, Word } from "../model/Word";
@@ -24,6 +29,11 @@ export class InternalLinkWordProvider {
   // this does not duplicate the word payloads.
   private wordsByPath = new Map<string, InternalLinkWord[]>();
   private fileTierTargets = new Set<string>();
+  // Previous restamp snapshot state, used to compute the delta on the next
+  // call so only changed targets/names touch their words.
+  private lastTargetOffsets = new Map<string, number>();
+  private fileTierUnresolvedNames = new Set<string>();
+  private lastUnresolvedNameOffsets = new Map<string, number>();
   private lastOption?: {
     wordAsInternalLinkAlias: boolean;
     suppressBasenameWhenAliases: boolean;
@@ -503,28 +513,73 @@ export class InternalLinkWordProvider {
     }
   }
 
-  restampFileTier(activePath: string | null): void {
+  /**
+   * Synchronously restamp current-file rank stamps (fileTier, lastLinkOffset,
+   * fileTierFrequency) for words affected by the active file's outgoing links.
+   * Delta-driven: only targets/names that changed since the previous call
+   * touch their words. Resolved words are found via wordsByPath; phantom
+   * words are matched by lowercased link text (not by their source path's
+   * target-ness, which was the old restampFileTier quirk).
+   */
+  restampCurrentFileRank(activePath: string | null): void {
     if (!activePath) {
       return;
     }
-    const resolved =
-      (
-        this.app.metadataCache.resolvedLinks as
-          | Record<string, Record<string, number>>
-          | undefined
-      )?.[activePath] ?? {};
-    const newTargets = new Set(Object.keys(resolved));
+    const next = extractCurrentFileLinkRanks(this.app, activePath);
+    const prev: CurrentFileLinkRanks = {
+      targets: new Map(Array.from(this.fileTierTargets, (p) => [p, 0])),
+      unresolvedNames: new Map(
+        Array.from(this.fileTierUnresolvedNames, (n) => [n, 0]),
+      ),
+      targetOffsets: this.lastTargetOffsets,
+      unresolvedNameOffsets: this.lastUnresolvedNameOffsets,
+    };
+    const delta = computeRankStampDeltas(prev, next);
 
-    const affected = new Set<string>([...this.fileTierTargets, ...newTargets]);
-    for (const path of affected) {
+    // Resolved words (basename + aliases share createdPath): restamp every
+    // word whose target path gained/lost a link or changed offset. Phantoms
+    // are skipped here — they are stamped by link name below, never by the
+    // target-ness of their source path.
+    for (const path of delta.changedTargetPaths) {
       const words = this.wordsByPath.get(path);
       if (!words) continue;
-      const isTarget = newTargets.has(path);
+      const isTarget = next.targets.has(path) || next.targetOffsets.has(path);
+      const frequency = next.targets.get(path);
+      const offset = next.targetOffsets.get(path);
       for (const word of words) {
-        (word as any).fileTier = isTarget;
+        if (word.phantom === true) {
+          continue;
+        }
+        word.fileTier = isTarget;
+        word.fileTierFrequency = frequency;
+        word.lastLinkOffset = offset;
       }
     }
-    this.fileTierTargets = newTargets;
+
+    // Phantom words: scan first-letter buckets for changed names only.
+    if (delta.changedUnresolvedNames.size > 0) {
+      for (const key of Object.keys(this.wordsByFirstLetter)) {
+        for (const word of this.wordsByFirstLetter[key]) {
+          if (word.type !== "internalLink" || word.phantom !== true) {
+            continue;
+          }
+          const lower = word.value.toLowerCase();
+          if (!delta.changedUnresolvedNames.has(lower)) {
+            continue;
+          }
+          word.fileTier =
+            next.unresolvedNames.has(lower) ||
+            next.unresolvedNameOffsets.has(lower);
+          word.fileTierFrequency = next.unresolvedNames.get(lower);
+          word.lastLinkOffset = next.unresolvedNameOffsets.get(lower);
+        }
+      }
+    }
+
+    this.fileTierTargets = new Set(next.targets.keys());
+    this.lastTargetOffsets = new Map(next.targetOffsets);
+    this.fileTierUnresolvedNames = new Set(next.unresolvedNames.keys());
+    this.lastUnresolvedNameOffsets = new Map(next.unresolvedNameOffsets);
   }
 
   clearWords(): void {
@@ -532,6 +587,9 @@ export class InternalLinkWordProvider {
     this.wordsByFirstLetter = {};
     this.wordsByPath.clear();
     this.fileTierTargets.clear();
+    this.lastTargetOffsets.clear();
+    this.fileTierUnresolvedNames.clear();
+    this.lastUnresolvedNameOffsets.clear();
   }
 
   get wordCount(): number {
