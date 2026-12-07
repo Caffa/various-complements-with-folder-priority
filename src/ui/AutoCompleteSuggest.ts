@@ -57,6 +57,7 @@ import {
   equalsAsLiterals,
   isInternalLink,
 } from "../util/strings";
+import { createActiveFileRankFreshness } from "./active-file-rank-freshness";
 import { insertWithIsolatedUndoStep } from "./editor-insertion";
 import type { CommandReturnType } from "./popup-commands";
 import * as commands from "./popup-commands";
@@ -120,6 +121,15 @@ export class AutoCompleteSuggest
   debounceClose: Debouncer<[], void>;
 
   private debouncedRefreshCurrentFileTokens: Debouncer<[], Promise<void>>;
+  /**
+   * Debounced freshness for the active file's link rank stamps (see
+   * createActiveFileRankFreshness): one restamp + rank-index dirty flag ≤300ms
+   * after the first edit event of a burst, with no per-keystroke work.
+   */
+  activeFileRankFreshness: {
+    schedule: (path: string | null) => void;
+    cancel: () => void;
+  };
   internalLinkGate?: InternalLinkIndexGate;
 
   runManually: boolean;
@@ -319,10 +329,21 @@ export class AutoCompleteSuggest
       }
     }, 300);
 
+    ins.activeFileRankFreshness = createActiveFileRankFreshness({
+      debounceFn: debounce,
+      isActivePath: (path) =>
+        path !== null && ins.appHelper.getActiveFile()?.path === path,
+      isEnabled: () => ins.settings.folderPriority?.enabled ?? false,
+      restamp: () => ins.restampCurrentFileRankForActiveFile(),
+      markFilePartDirty: () => ins.linkRankIndex.markFilePartDirty(),
+      isUnloaded: () => ins.unloaded,
+    });
+
     ins.modifyEventRef = app.vault.on("modify", (f) => {
       if (ins.unloaded) return;
       if (f instanceof TFile && ins.appHelper.isActiveFile(f)) {
         ins.debouncedRefreshCurrentFileTokens();
+        ins.activeFileRankFreshness.schedule(f.path);
       }
     });
     ins.renameEventRef = app.vault.on("rename", (file, oldPath) => {
@@ -382,6 +403,8 @@ export class AutoCompleteSuggest
       ins.updateFrontMatterTokenIndex(f);
       if (!ins.appHelper.isActiveFile(f)) {
         ins.updateFrontMatterToken();
+      } else {
+        ins.activeFileRankFreshness.schedule(f.path);
       }
       ins.internalLinkGate?.requestSignatureCheck(f.path);
     });
@@ -531,6 +554,7 @@ export class AutoCompleteSuggest
     this.unloaded = true;
     this.internalLinkGate?.stop();
     this.internalLinkGate?.clearSignatures();
+    this.activeFileRankFreshness.cancel();
     this.app.vault.offref(this.modifyEventRef);
     this.app.workspace.offref(this.activeLeafChangeRef);
     this.app.metadataCache.offref(this.metadataCacheChangeRef);
