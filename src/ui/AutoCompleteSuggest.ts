@@ -304,8 +304,10 @@ export class AutoCompleteSuggest
         patchFiles: (paths) => {
           ins.internalLinkWordProvider.patchFiles(paths);
           // Both modes: patch runs idle, and the sync restamp keeps tier-1
-          // correctness immediately after targeted index updates.
-          ins.restampCurrentFileRankForActiveFile();
+          // correctness immediately after targeted index updates. Forced,
+          // because patchFiles replaces the word objects: the provider's
+          // delta state cannot know that every stamp needs rewriting.
+          ins.restampCurrentFileRankForActiveFile(true);
         },
         isIgnoredBasename: (path) => {
           const basename = path.split("/").pop() ?? "";
@@ -729,6 +731,17 @@ export class AutoCompleteSuggest
         processed++;
         if (res.done) {
           iterator = null;
+          // The annotation captured rankData at its start; a freshness
+          // restamp may have run mid-pass and later slices overwrote its
+          // stamps with the stale data. Re-align every stamp by force —
+          // with the captured path: if the user switched files mid-pass
+          // the generation guard aborted these slices long before done.
+          if (this.settings?.folderPriority?.enabled && !this.unloaded) {
+            this.internalLinkWordProvider.restampCurrentFileRank(
+              capturedActivePath,
+              true,
+            );
+          }
           break;
         }
         const hasTime =
@@ -1283,12 +1296,13 @@ export class AutoCompleteSuggest
    * priority setting: with folder priority disabled the stamps are unused by
    * the comparator, so words must not be mutated.
    */
-  restampCurrentFileRankForActiveFile(): void {
+  restampCurrentFileRankForActiveFile(force = false): void {
     if (!(this.settings.folderPriority?.enabled ?? false)) {
       return;
     }
     this.internalLinkWordProvider.restampCurrentFileRank(
       this.appHelper.getActiveFile()?.path ?? null,
+      force,
     );
   }
 
@@ -1334,7 +1348,9 @@ export class AutoCompleteSuggest
     // Annotate scheduling is delegated to the gate (patch/restructure paths
     // only). The Tier-1 full rebuild keeps a cheap current-file rank restamp
     // for transient words without triggering an O(vault) annotate pass.
-    this.restampCurrentFileRankForActiveFile();
+    // Forced deliberately: clearWords already resets the delta state, but the
+    // full stamp rewrite must not depend on that internal reset.
+    this.restampCurrentFileRankForActiveFile(true);
 
     this.statusBar.setInternalLinkIndexed(
       this.internalLinkWordProvider.wordCount,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import type { App, TFile } from "obsidian";
 import type { AppHelper } from "../app-helper";
+import type { LinkRankData } from "../model/LinkRank";
 import type { InternalLinkWord } from "../model/Word";
 import { InternalLinkWordProvider } from "./InternalLinkWordProvider";
 
@@ -880,5 +881,75 @@ describe("restampCurrentFileRank", () => {
     ghost.lastLinkOffset = 9999;
     provider.restampCurrentFileRank("Notes/Active.md");
     expect(phantomWord(provider, "GhostLink")?.lastLinkOffset).toBe(9999);
+  });
+
+  it("forced restamp repairs stamps after a stale annotate pass overwrote them", () => {
+    const cacheOptions: {
+      cacheLinks: { link: string; offset: number }[];
+      resolve: (link: string) => string | null;
+    } = {
+      cacheLinks: [
+        { link: "John", offset: 10 },
+        { link: "Ghost", offset: 50 },
+      ],
+      resolve: (link) => (link === "John" ? "Characters/John.md" : null),
+    };
+    const app = createCachedApp(
+      { "Notes/Active.md": { "Characters/John.md": 1 } },
+      { "Notes/Active.md": { Ghost: 1 } },
+      cacheOptions,
+    );
+    const appHelper = createAppHelper({
+      searchPhantomLinks: () => [{ path: "Notes/Active.md", link: "Ghost" }],
+    });
+    const provider = new InternalLinkWordProvider(app, appHelper);
+    provider.refreshWords(baseOption);
+
+    const makeRankData = (ghostOffset: number): LinkRankData => ({
+      builtForFilePath: "Notes/Active.md",
+      builtForLimitingFolder: "Notes",
+      currentFileTargets: new Map([["Characters/John.md", 1]]),
+      currentFileUnresolvedNames: new Map([["ghost", 1]]),
+      currentFileTargetOffsets: new Map([["Characters/John.md", 10]]),
+      currentFileUnresolvedNameOffsets: new Map([["ghost", ghostOffset]]),
+      targetToSourceFolders: new Map(),
+      unresolvedNameToSourceFolders: new Map(),
+    });
+
+    // Restamp on file switch stamps Ghost with the then-current offset.
+    provider.restampCurrentFileRank("Notes/Active.md");
+
+    // The limited-folder annotation pass captures rankData (ghost at offset
+    // 50) at its start and consumes words in slices.
+    const annotation = provider.createAnnotateIterator(
+      "Notes/Active.md",
+      "Notes",
+      makeRankData(50),
+      undefined,
+    );
+    annotation.next();
+
+    // The user types before the Ghost link: offset 50 -> 990; the freshness
+    // restamp stamps all words with the fresh offset.
+    cacheOptions.cacheLinks = [
+      { link: "John", offset: 10 },
+      { link: "Ghost", offset: 990 },
+    ];
+    provider.restampCurrentFileRank("Notes/Active.md");
+    expect(phantomWord(provider, "Ghost")?.lastLinkOffset).toBe(990);
+
+    // Remaining slices overwrite the fresh stamps with the captured stale
+    // rankData (this is the regression the runSlice done-handling repairs).
+    while (!annotation.next().done) {
+      // consume fully
+    }
+    expect(phantomWord(provider, "Ghost")?.lastLinkOffset).toBe(50);
+    expect(phantomWord(provider, "Ghost")?._rankPrecomputed).toBe(true);
+
+    // Only a forced restamp re-aligns stamps with the current snapshot: the
+    // provider's delta state still says everything is fresh.
+    provider.restampCurrentFileRank("Notes/Active.md", true);
+    expect(phantomWord(provider, "Ghost")?.lastLinkOffset).toBe(990);
+    expect(resolvedWord(provider, "John")?.lastLinkOffset).toBe(10);
   });
 });
