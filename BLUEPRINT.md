@@ -15,16 +15,16 @@ Regenerate an icon with: ./scripts/generate-blueprint-icons.sh --slug <slug> --f
 title: Various Complements with Folder Priority
 one_liner: An Obsidian plugin (fork of Various Complements, IDE-style word completion) extended with folder-priority ranking and a lazy internal-link index.
 status: active
-updated: 2026-12-07
+updated: 2026-12-12
 discord_channel: https://discord.com/channels/1486966847810043924/1518501447124385884
 ---
 
 ## Where it stands
 
 - Fork of Obsidian's Various Complements completing words like an IDE, with folder-priority suggestion ranking, a tier-1 rank-stamp layer for the active file's outgoing links, a lazy internal-link index (per-file word signatures + idle refresh), and suggestion memory; latest release 11.6.0, with the rank-stamp work unreleased on top.
-- The tier-1 rank-stamp layer keeps the active file's link targets freshly stamped: synchronous restamp on patch and file switch, a debounced +300 ms freshness restamp while editing, and idle-time annotate passes. A deep-correctness round fixed two stamp-divergence bugs (post-patch restamp seeing an empty delta so replaced word objects stayed unstamped; in-flight annotate passes overwriting fresh stamps with stale captured rankData) via forced restamps whose delta is previous state ∪ current snapshot, a completion re-alignment, and `demoteStaleStampKeys`; 758/758 tests green, analytic + deep-correctness review gates passed.
-- The `colorizeInternalLinkSuggestions` setting (off by default) colors internal-link suggestion rows through the Link Colorer plugin's public API with prediction colors, and a Color-source dropdown (`any` vs `cachedOnly`) supports an A/B render-cost test; costs are measured in research/performance-measurement-2026-11-29-colorize.md (0.02–0.6 ms/pass with a healthy peer, `cachedOnly` cheapest at ~0.018 ms).
-- Both plugins' latest builds are deployed to the four vaults (Novel-Writing, ZettelPublish, Journal, TestPlugin), pending an Obsidian reload; releases still aren't cut (VC unreleased since 11.6.0, LC since 2.1.0). One known low-severity rank-stamp gap remains: aborted annotate passes skip the completion repair, so resurrected stamps survive until the affected file is patched/rebuilt.
+- The tier-1 rank-stamp layer keeps the active file's link targets freshly stamped: synchronous restamp on patch and file switch, a debounced +300 ms freshness restamp while editing, and idle-time annotate passes. A deep-correctness round fixed two stamp-divergence bugs (post-patch restamp seeing an empty delta so replaced word objects stayed unstamped; in-flight annotate passes overwriting fresh stamps with stale captured rankData) via forced restamps whose delta is previous state ∪ current snapshot, a completion re-alignment, and `demoteStaleStampKeys`; analytic + deep-correctness review gates passed. One known low-severity gap remains: aborted annotate passes skip the completion repair, so resurrected stamps survive until the affected file is patched/rebuilt.
+- The `colorizeInternalLinkSuggestions` setting (off by default) colors internal-link suggestion rows through the Link Colorer plugin's public API with prediction colors; the resolution order now checks `getTargetColorMap` across all probes (pinned exact colors) before `getColorForLinkText` per probe, fixing the old order that made the exact-color stage dead code. A Color-source dropdown (`any` vs `cachedOnly`) supports an A/B render-cost test; costs are measured in research/performance-measurement-2026-11-29-colorize.md (0.02–0.6 ms/pass with a healthy peer, `cachedOnly` cheapest at ~0.018 ms).
+- Latest build (11.6.0 with the rank-stamp and colorize fixes) is deployed to Novel-Writing, Journal, and ZettelPublish via sendToNovelVault.sh; releases still aren't cut (VC unreleased since 11.6.0, LC since 2.1.0). Tests stand at 765 passing.
 
 ## Rank-stamp architecture (tier-1 folder/link ranks)
 
@@ -40,6 +40,14 @@ discord_channel: https://discord.com/channels/1486966847810043924/15185014471243
 - Open gap (low severity, pre-existing vintage of the stamp layer): aborted (superseded) passes never reach `done`, so the completion repair doesn't run and stamps the stale capture resurrected survive until the affected file is patched/rebuilt. Suggested follow-up: demote the captured rankData keys on the runSlice abort path.
 
 ## Log
+
+### 2026-12-12 — Colorize resolution-order fix: pinned colors no longer preempted
+
+Fixed the `colorizeInternalLinkSuggestions` resolution order in `createPeerColorResolver` (be61626, pushed to main): the old order checked `getColorForLinkText` before `getTargetColorMap`, and because `getColorForLinkText` predicts a color even on cache miss, its prediction always returned first and stage 2's exact pinned colors were dead code — a suggestion whose display text/basename matched a painted link could get the predicted color instead of the pinned one. The new order checks `getTargetColorMap` across all probes first, then `getColorForLinkText` per probe, then the unchanged cache-key inversion guard; latches, the `cachedOnly` resolver, and the pipeline entry points are untouched, and heading/block-ref targets (`[[Name#Section]]`) still key colors as name#section, which no probe matches, so those rows intentionally show the file-base color. Tests updated plus 3 added (765 passing, tsgo/prettier/esbuild clean), the build deployed to Novel-Writing, Journal, and ZettelPublish at 11.6.0, and this closes the consumer half of the two-plugin color mismatch — the provider half (Link Colorer conform-before-cache) landed the same day as a8ca4cc in the links-coloring repo.
+
+Next: cut releases (VC unreleased since 11.6.0, LC since 2.1.0).
+
+https://discord.com/channels/1486966847810043924/1580984242450464970
 
 ### 2026-12-07 — Rank-stamp divergence fixes after deep review
 
