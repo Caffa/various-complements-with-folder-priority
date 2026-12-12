@@ -112,11 +112,15 @@ describe("buildInternalLinkSuggestionColors", () => {
   });
 
   describe("fallback chain order", () => {
-    it("prefers getColorForLinkText over the target map and cache inversion", () => {
+    it("prefers the target map over getColorForLinkText and cache inversion", () => {
+      let exactCalls = 0;
       const app = appWith(
         peerWith({
-          getColorForLinkText: () => "#exact",
-          getTargetColorMap: () => ({ "novel/chapter-t1.md": "#target" }),
+          getColorForLinkText: () => {
+            exactCalls++;
+            return "#exact";
+          },
+          getTargetColorMap: () => new Map([["novel/chapter-t1", "#target"]]),
           getLinkColorMap: () => new Map([[LC_CACHE_KEY, "#inverted"]]),
         }),
       );
@@ -124,7 +128,81 @@ describe("buildInternalLinkSuggestionColors", () => {
         enabled: true,
         isDarkTheme: () => true,
       });
-      expect(result.map.get("Chapter - T1")).toBe("#exact");
+      expect(result.map.get("Chapter - T1")).toBe("#target");
+      expect(exactCalls).toBe(0);
+    });
+
+    it("does not let a probe-1 prediction from getColorForLinkText preempt an exact target-map hit on probe 3", () => {
+      let exactCalls = 0;
+      const app = appWith(
+        peerWith({
+          // Like the real Link Colorer, this exact API predicts a
+          // non-undefined color for every non-empty text.
+          getColorForLinkText: (text: string) => {
+            exactCalls++;
+            return text === "novel/chapter-t1"
+              ? "#predicted-path"
+              : "#predicted";
+          },
+          getTargetColorMap: () =>
+            new Map([["chapter - t1", "#pinned-basename"]]),
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+      });
+      // word() probes ["novel/chapter-t1", "Chapter - T1", "chapter - t1"]:
+      // the pinned basename key only matches probe 3, yet the target map
+      // must win before the exact API is ever consulted.
+      expect(result.map.get("Chapter - T1")).toBe("#pinned-basename");
+      expect(exactCalls).toBe(0);
+    });
+
+    it("falls back to getColorForLinkText when no probe hits the target map", () => {
+      let inversionCalls = 0;
+      const app = appWith(
+        peerWith({
+          getColorForLinkText: () => "#predicted",
+          getTargetColorMap: () => new Map([["something-else", "#other"]]),
+          getLinkColorMap: () => {
+            inversionCalls++;
+            return new Map([[LC_CACHE_KEY, "#inverted"]]);
+          },
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(app, [word()], {
+        enabled: true,
+        isDarkTheme: () => true,
+      });
+      expect(result.map.get("Chapter - T1")).toBe("#predicted");
+      // The exact API answers, so the inversion walk stays skipped.
+      expect(inversionCalls).toBe(0);
+    });
+
+    it("falls back to getColorForLinkText when getTargetColorMap throws", () => {
+      let targetCalls = 0;
+      const app = appWith(
+        peerWith({
+          getColorForLinkText: () => "#predicted",
+          getTargetColorMap: () => {
+            targetCalls++;
+            throw new Error("peer unloaded");
+          },
+          getLinkColorMap: () => new Map([[LC_CACHE_KEY, "#inverted"]]),
+        }),
+      );
+      const result = buildInternalLinkSuggestionColors(
+        app,
+        [word(), word({ value: "Second" })],
+        { enabled: true, isDarkTheme: () => true },
+      );
+      // The throw latches the target map for the pass — one call across
+      // both words — and both words still resolve through the exact API.
+      expect(result.map.get("Chapter - T1")).toBe("#predicted");
+      expect(result.map.get("Second")).toBe("#predicted");
+      expect(result.note).toContain("getTargetColorMap failed");
+      expect(targetCalls).toBe(1);
     });
 
     it("falls back to the target map when getColorForLinkText is absent", () => {
@@ -233,7 +311,7 @@ describe("buildInternalLinkSuggestionColors", () => {
   });
 
   describe("cache-key inversion gating (stage 3, follow-up C1)", () => {
-    it("answers stage-1+2 misses through target-map keys without consulting the cache-key map", () => {
+    it("answers target-map-first resolution without consulting the cache-key map", () => {
       let inversionCalls = 0;
       const app = appWith(
         peerWith({
@@ -248,9 +326,9 @@ describe("buildInternalLinkSuggestionColors", () => {
         enabled: true,
         isDarkTheme: () => true,
       });
-      // The exact API is absent (stage 1 skipped) and the path-derived key
-      // misses the target map (stage 2 probes on): the cleaned-text key
-      // answers, and the O(peer map size) inversion walk never runs.
+      // The target map is stage 1 now: it answers on the third probe (the
+      // cleaned display text) before the exact API would ever be consulted
+      // (absent here), and the O(peer map size) inversion walk never runs.
       expect(result.map.get("Chapter - T1")).toBe("#target");
       expect(inversionCalls).toBe(0);
     });
@@ -502,31 +580,41 @@ describe("buildInternalLinkSuggestionColors", () => {
     it("treats unknown stored source values exactly like the default 'any'", () => {
       const app = appWith(
         peerWith({
+          // Only the unpinned word's probe hits the exact API; the pinned
+          // word must resolve through the target map, proving the full
+          // chain (prediction fallback included) still runs for legacy and
+          // unknown setting values — not the cachedOnly chain.
           getColorForLinkText: (text: string) =>
-            text === "chapter - t1" || text === "Chapter - T1"
-              ? "#exact"
-              : undefined,
+            text === "unpinned note" ? "#exact" : "#other",
           getTargetColorMap: () => new Map([["chapter - t1", "#pinned"]]),
           getLinkColorMap: () => new Map([[LC_CACHE_KEY, "#inverted"]]),
         }),
       );
+      const words = [
+        word(),
+        word({ value: "Unpinned Note", createdPath: "Unpinned Note.md" }),
+      ];
       const options = { enabled: true, isDarkTheme: () => true } as const;
-      const asAny = buildInternalLinkSuggestionColors(app, [word()], {
+      const asAny = buildInternalLinkSuggestionColors(app, words, {
         ...options,
         source: "any",
       });
       const asUndefined = buildInternalLinkSuggestionColors(
         app,
-        [word()],
+        words,
         options,
       );
-      const asUnknown = buildInternalLinkSuggestionColors(app, [word()], {
+      const asUnknown = buildInternalLinkSuggestionColors(app, words, {
         ...options,
         source: "totally-unknown-stored-value",
       });
-      // The default chain (exact probe first) still runs for the legacy
-      // setting values; "any" and unset stay byte-identical.
-      expect([...asAny.map.entries()]).toEqual([["Chapter - T1", "#exact"]]);
+      const expected: Array<[string, string]> = [
+        ["Chapter - T1", "#pinned"],
+        ["Unpinned Note", "#exact"],
+      ];
+      // The default chain (target map first, exact probe after) still runs
+      // for the legacy setting values; "any" and unset stay byte-identical.
+      expect([...asAny.map.entries()]).toEqual(expected);
       expect([...asUndefined.map.entries()]).toEqual([...asAny.map.entries()]);
       expect(asUndefined.note).toBe(asAny.note);
       expect([...asUnknown.map.entries()]).toEqual([...asAny.map.entries()]);

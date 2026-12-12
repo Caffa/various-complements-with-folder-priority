@@ -35,8 +35,12 @@ export type { InternalLinkSuggestionColorInput };
  *   words stay display-text keyed. All three stages below probe the same
  *   ordered list.
  * - Default source (`any`): resolution fallback chain per suggestion value
- *   `getColorForLinkText(text)` (exact) → `getTargetColorMap()` (exact) →
- *   cache-key inversion of `getTextColorMap()` (heuristic, last resort).
+ *   `getTargetColorMap()` (pinned exact cache, checked across all probes) →
+ *   `getColorForLinkText(text)` (exact lookup / uncached prediction per
+ *   probe) → cache-key inversion of `getTextColorMap()` (heuristic, last
+ *   resort). The target map is checked first because `getColorForLinkText`
+ *   predicts a non-undefined color on cache miss, so probing it first
+ *   preempted exact pinned hits on later probes in `getTargetColorMap()`.
  *   Inversion runs only for peers without a usable target map: when
  *   `getTargetColorMap` exists it is keyed by the same cleaned link texts
  *   the inversion would recover from the cache-key tails, so the inversion
@@ -207,10 +211,34 @@ function createPeerColorResolver(
   ): string | undefined => {
     // The first probe is the exact text LC colors the rendered link by (the
     // path-derived editor key for resolved words); with a healthy peer it
-    // also answers display texts, so probe order carries the correctness.
+    // also answers display texts. Every stage below walks this same ordered
+    // list, so probe order carries the correctness.
     const probes = colorProbeTexts(word, useMarkdownLinkFormat);
 
-    // 1. Exact primitive: color for the probe texts in order.
+    // 1. Optional target map: LC's pinned exact cache, checked across all
+    //    probes first because `getColorForLinkText` predicts a non-undefined
+    //    color on cache miss, so probing it first would preempt exact pinned
+    //    hits on later probes here. LC's keys are cleaned link text
+    //    (verified: never a vault path), so the same probe list applies.
+    if (!targetBroken && api.getTargetColorMap !== undefined) {
+      try {
+        if (!targetRead) {
+          targetRaw = api.getTargetColorMap();
+          targetRead = true;
+        }
+        const color = readColorAt(targetRaw, probes);
+        if (color !== undefined) {
+          return color;
+        }
+      } catch (e) {
+        targetBroken = true;
+        setNote(
+          `Link Colorer getTargetColorMap failed (${describeError(e)}); falling back.`,
+        );
+      }
+    }
+
+    // 2. Exact primitive: color for the probe texts in order.
     if (!exactBroken) {
       const exact = api.getColorForLinkText;
       if (exact !== undefined) {
@@ -227,26 +255,6 @@ function createPeerColorResolver(
             `Link Colorer getColorForLinkText failed (${describeError(e)}); falling back.`,
           );
         }
-      }
-    }
-
-    // 2. Optional target map: LC's keys are cleaned link text (verified:
-    //    never a vault path), so the same probe list applies.
-    if (!targetBroken && api.getTargetColorMap !== undefined) {
-      try {
-        if (!targetRead) {
-          targetRaw = api.getTargetColorMap();
-          targetRead = true;
-        }
-        const color = readColorAt(targetRaw, probes);
-        if (color !== undefined) {
-          return color;
-        }
-      } catch (e) {
-        targetBroken = true;
-        setNote(
-          `Link Colorer getTargetColorMap failed (${describeError(e)}); falling back.`,
-        );
       }
     }
 
